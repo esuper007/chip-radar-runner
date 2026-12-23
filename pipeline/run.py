@@ -95,8 +95,12 @@ def cmd_build(a):
     st.pull()
     cut = last_complete_day(a.market, m.TZ)
     px = st.load("price")
+    ref = st.load("quote") if a.market == "tw" else px           # Taiwan's closes come from the exchanges
+    if not ref.empty:
+        from .prices import covered_day
+        cut = covered_day(ref, cut)
     if not px.empty and (pd.to_datetime(px["date"]) > pd.Timestamp(cut)).any():
-        log.warning("ignoring intraday price rows after %s (session not closed yet)", cut)
+        log.warning("ignoring price rows after %s (session not closed, or too few stocks)", cut)
         st._cache["price"] = px[pd.to_datetime(px["date"]) <= pd.Timestamp(cut)]
     fs = m.build_factors(st)
     log.info("factors: %d days x %d codes, %d factors", len(fs.calendar), len(fs.codes), len(fs.factors))
