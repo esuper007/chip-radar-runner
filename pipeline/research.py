@@ -459,7 +459,106 @@ def grid(market: str, *args) -> None:
     save(f"grid_{market}.json", res)
 
 
-TASKS = {"probe": probe, "fill": fill, "gates": gates, "published": published, "grid": grid}
+# ---------------------------------------------------------------- does a learned ranking beat the simple one?
+def ml_scores(S, ctx, D, h: int = 60, first_year: int = 2018) -> np.ndarray:
+    """Walk-forward LightGBM: every January the model is refitted on everything whose outcome was already known
+    (the label window ends before the test year starts), then it ranks the following year."""
+    import lightgbm as lgb
+    F, R = ctx.fs.factors, ctx.fs.raw
+    names = [n for n in F if np.isfinite(F[n].values[-260:]).mean() > 0.2 and not n.startswith(("big400_pct", "holders"))]
+    T = len(ctx.cal)
+    days, x = S.forward_excess(ctx, h, 5)
+    lab = {int(d): i for i, d in enumerate(days)}
+    alld = np.arange(S.MIN_AGE, T, 5)
+    feats = {}
+    for n in names:
+        feats[n] = S.pct_rank(F[n].values[alld], ctx.ok[alld])
+    for n in ("r_high", "r_calm", "r_mom"):
+        feats[n] = D[n][alld]
+    keys = list(feats)
+    out = np.full((T, len(ctx.codes)), np.nan, "float32")
+    yrs = ctx.cal.year.values
+    par = dict(objective="regression", learning_rate=0.03, num_leaves=15, min_child_samples=400, subsample=0.7, subsample_freq=1,
+               colsample_bytree=0.6, reg_lambda=5.0, n_estimators=300, verbose=-1, n_jobs=4, random_state=1)
+    for y in range(first_year, int(yrs[-1]) + 1):
+        t0 = int(np.argmax(yrs == y))
+        tr = [i for i, d in enumerate(alld) if int(d) in lab and d + h + 1 < t0]
+        te = [i for i, d in enumerate(alld) if yrs[d] == y]
+        if len(tr) < 100 or not te:
+            continue
+        Xs, ys = [], []
+        for i in tr:
+            ok = ctx.ok[alld[i]] & np.isfinite(x[lab[int(alld[i])]])
+            Xs.append(np.column_stack([feats[k][i, ok] for k in keys]))
+            e = x[lab[int(alld[i])], ok]
+            ys.append(pd.Series(e).rank(pct=True).values - 0.5)
+        m = lgb.LGBMRegressor(**par).fit(np.vstack(Xs), np.concatenate(ys))
+        for i in te:
+            ok = np.flatnonzero(ctx.ok[alld[i]])
+            if len(ok):
+                out[alld[i], ok] = m.predict(np.column_stack([feats[k][i, ok] for k in keys]))
+        log.info("ml %d: %d training weeks, %d test weeks, %d inputs", y, len(tr), len(te), len(keys))
+    df = pd.DataFrame(out).ffill(limit=4)
+    return df.values
+
+
+def ml(market: str, *args) -> None:
+    S, st, fs, ctx = load(market)
+    split = pos_of(ctx, OOS_FROM)
+    C = candidates(S, ctx)
+    D = shared(S, ctx)
+    gs = GATE_SETS[market]
+    res = {"market": market, "oos_from": OOS_FROM, "rows": []}
+    for h in (60, 120):
+        D["ml"] = ml_scores(S, ctx, D, h)
+        first = int(np.argmax(np.isfinite(D["ml"]).sum(axis=1) > 100))
+        for freq, n, sub, tr in itertools.product(("M", "Q"), (20, 30), [(), tuple(gs)], (0.0, 0.85)):
+            cfg = {"freq": freq, "n": n, "gates": {k: gs[k] for k in sub}, "rank": "ml", "trend": tr,
+                   "trend_keep": 0.75 if tr else 0.0, "cap": 0.3}
+            # without gates a stock is kept while the model still ranks it in the upper 40%
+            base = run_cfg(S, ctx, C, {**D, "dist": np.where(S.pct_rank(D["ml"], ctx.ok) >= 0.6, D["dist"], np.nan) if not sub else D["dist"]},
+                           cfg, first, split)
+            base.pop("curve")
+            res["rows"].append({"cfg": {**cfg, "gates": "".join(sub), "h": h}, **base})
+        cfg0 = {"freq": "M", "n": 20, "gates": {k: gs[k] for k in gs}, "rank": "r_high_crowd" if "r_high_crowd" in D else "r_high",
+                "trend": 0.85, "trend_keep": 0.75, "cap": 0.3}
+        b = run_cfg(S, ctx, C, D, cfg0, first, split)
+        b.pop("curve")
+        res["rows"].append({"cfg": {**cfg0, "gates": "".join(gs), "h": h, "note": "simple rule, same period"}, **b})
+    save(f"ml_{market}.json", res)
+
+
+# ---------------------------------------------------------------- selling between adjustment days
+def stops(market: str, *args) -> None:
+    """The same rule with different ways out between two adjustment days."""
+    S, st, fs, ctx = load(market)
+    split = pos_of(ctx, OOS_FROM)
+    C, R = candidates(S, ctx), fs.raw
+    D = shared(S, ctx)
+    gs = GATE_SETS[market]
+    with np.errstate(all="ignore"):
+        px = np.where(np.isfinite(ctx.px), ctx.px, np.nan)
+        ma60, ma120, cost = R["ma60"].values, R["ma120"].values, R["cost250"].values
+        hi60 = pd.DataFrame(ctx.ex).rolling(60, min_periods=20).max().values
+        opts = {"none": None, "20% below 1y high": D["dist"] < 0.80, "25% below 1y high": D["dist"] < 0.75, "15% below 60d high": px / hi60 < 0.85,
+                "20% below 60d high": px / hi60 < 0.80, "below ma60": px < ma60, "3% below ma60": px < ma60 * 0.97, "below ma120": px < ma120,
+                "below cost250": px < cost}
+        for g, (gb, gk) in gs.items():
+            if gk:
+                opts[f"gate {g} breaks"] = ctx.ok & ~C[gk]
+    first = max([int(np.argmax(C[g[0]].any(axis=1))) for g in gs.values()] + [260])
+    res = {"market": market, "oos_from": OOS_FROM, "rows": []}
+    rk = "r_high_crowd" if "r_high_crowd" in D else "r_high"
+    for freq, keep in itertools.product(("M", "Q"), (0.75, 0.8, 0.85)):
+        for nm, sp in opts.items():
+            cfg = {"freq": freq, "n": 20, "gates": gs, "rank": rk, "trend": 0.85 if keep < 0.85 else 0.9, "trend_keep": keep, "cap": 0.3}
+            r = run_cfg(S, ctx, C, D, cfg, first, split, stop=None if sp is None else np.asarray(sp, bool))
+            r.pop("curve")
+            res["rows"].append({"cfg": {"freq": freq, "keep": keep, "stop": nm}, **r})
+    save(f"stops_{market}.json", res)
+
+
+TASKS = {"probe": probe, "fill": fill, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
 
 
 def main() -> None:
