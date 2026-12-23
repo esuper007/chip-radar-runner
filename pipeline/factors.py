@@ -118,7 +118,7 @@ def since_start(w: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:
 
 
 def rsum(w: pd.DataFrame, n: int, minp: float = 0.6) -> pd.DataFrame:
-    return w.rolling(n, min_periods=max(1, int(n * minp))).sum()
+    return w.rolling(n, min_periods=max(1, int(n * minp))).sum().astype("float32")
 
 
 def streak(w: pd.DataFrame) -> pd.DataFrame:
@@ -140,7 +140,7 @@ def chg(w: pd.DataFrame, n: int) -> pd.DataFrame:
 
 def pct_chg(w: pd.DataFrame, n: int) -> pd.DataFrame:
     prev = w.shift(n)
-    return (w / prev.where(prev.abs() > 0) - 1) * 100
+    return ((w / prev.where(prev.abs() > 0) - 1) * 100).astype("float32")
 
 
 def price_context(px: pd.DataFrame, vol: pd.DataFrame | None, shares: pd.DataFrame | None) -> dict:
@@ -154,7 +154,7 @@ def price_context(px: pd.DataFrame, vol: pd.DataFrame | None, shares: pd.DataFra
     }
     if vol is not None and shares is not None:
         f["turnover_20"] = rsum(vol, 20) / 20 / shares.where(shares > 0) * 100
-    return f
+    return {k: v.astype("float32") for k, v in f.items()}
 
 
 def trading_context(px: pd.DataFrame, vol: pd.DataFrame, close: pd.DataFrame | None = None) -> dict:

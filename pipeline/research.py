@@ -156,7 +156,10 @@ def load(market: str):
     px = st.load("price")
     st._cache["price"] = px[pd.to_datetime(px["date"]) <= pd.Timestamp(cut)]
     fs = m.build_factors(st)
-    ctx = S.make_ctx(fs, bench_series(st))
+    bench = bench_series(st)
+    st._cache.clear()
+    fs.factors = {k: v.astype("float32") for k, v in fs.factors.items()}
+    ctx = S.make_ctx(fs, bench)
     log.info("%s: %d days x %d codes, %d tradable on the last day", market, len(ctx.cal), len(ctx.codes), int(ctx.ok[-1].sum()))
     return S, st, fs, ctx
 

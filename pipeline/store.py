@@ -137,8 +137,8 @@ class Store:
                 return pd.DataFrame()
             self._cache[dataset] = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
         df = self._cache[dataset]
-        if since is not None and not df.empty:
-            df = df[df["date"] >= pd.Timestamp(since)]
+        if since is not None and not df.empty and df["date"].min() < pd.Timestamp(since):
+            df = df[df["date"] >= pd.Timestamp(since)]           # only copy when there is something to cut
         return df
 
     def dates(self, dataset: str) -> set[dt.date]:
