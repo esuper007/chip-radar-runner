@@ -82,11 +82,6 @@ GATES = {
     "cn": {
         "big": Gate("籌碼在集中", "股東人數是不是在減少", (
             Inp("holders_chg_q", -1, "股東戶數季變化", "%", 1, "股東戶數減少，表示股票從散戶集中到少數人手上"),)),
-        "short": Gate("空方沒盯上", "融券放空有沒有增加", (
-            Inp("short_qty_chg_20", -1, "融券餘量 20 日變化", "%", 0, "放空的股數沒有增加"),)),
-        "retail": Gate("散戶沒擠進來", "融資和成交有沒有過熱", (
-            Inp("margin_chg_20", -1, "融資餘額 20 日變化", "%", 1, "借錢買股的人沒有變多"),
-            Inp("margin_amt_ratio", 1, "融資餘額是日均成交額的幾倍", "倍", 1, "倍數愈高代表成交愈冷清、周轉愈慢，沒有被短線資金炒作"))),
         "price": Gate("股價有確認", "股價是不是站在高檔", (HIGH,)),
         "calm": Gate("走勢平穩", "是不是已經追高或波動太大", (
             CALM, Inp("ret_20", -1, "近 20 日漲跌", "%", 1, "短線沒有急漲，追高在陸股歷來吃虧"))),
@@ -96,10 +91,10 @@ GATES = {
 VERSIONS = {
     "tw": {"rev": ("籌碼＋趨勢＋營收", ("big", "short", "price", "calm", "rev")), "core": ("籌碼＋趨勢", ("big", "short", "price", "calm"))},
     "us": {"core": ("籌碼＋趨勢", ("big", "price"))},
-    "cn": {"core": ("籌碼＋趨勢", ("big", "short", "retail", "price", "calm"))},
+    "cn": {"core": ("籌碼＋趨勢", ("big", "price", "calm"))},
 }
 TOP_CAP = {"us": 1000}          # only the largest companies: the free US price history lacks most delisted small caps
-NEED = {"us": "f13_w_chg", "cn": "margin_amt_ratio"}     # stocks without this fact are not ranked
+NEED = {"us": "f13_w_chg"}      # stocks without this fact are not ranked
 # adjustment day of the month: right after the data that matters is out (TW revenue by the 10th, US 13F by the 15th)
 ANCHOR = {"tw": 11, "us": 18, "cn": 11}
 Q_PHASE = {"tw": 0, "us": 1, "cn": 2}       # months of the quarterly version: 0 = Jan/Apr/.., 1 = Feb/May/.., 2 = Mar/Jun/..

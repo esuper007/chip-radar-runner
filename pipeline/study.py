@@ -55,7 +55,8 @@ MORE = {
     "tw": {"retail": G.Gate("散戶沒擠進來", "", (G.Inp("margin_use", -1, "融資使用率", "%", 1, ""),))},
     "us": {"short": G.Gate("空方沒盯上", "", (G.Inp("ftd_pct_20", -1, "", "", 1, ""), G.Inp("short_vol_ratio_20", -1, "", "", 1, ""))),
            "insider": G.Gate("內部人買進", "", (G.Inp("insider_buyers_90", 1, "", "", 1, "", zero=True),)), "calm": G.Gate("走勢平穩", "", (G.CALM,))},
-    "cn": {},
+    "cn": {"short": G.Gate("空方沒盯上", "", (G.Inp("short_qty_chg_20", -1, "", "", 1, ""),)),
+           "retail": G.Gate("散戶沒擠進來", "", (G.Inp("margin_chg_20", -1, "", "", 1, ""), G.Inp("margin_amt_ratio", 1, "", "", 1, "")))},
 }
 
 
@@ -146,7 +147,8 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
     more = {"tw": [("margin_use", -1, "加一關：融資使用率低", "一般認為融資多的股票會被斷頭"), ("daytrade_ratio_20", -1, "加一關：當沖比低", "一般認為當沖多代表籌碼亂")],
             "us": [("short_interest_pct", -1, "加一關：空單比例低", "學術研究認為空單多的股票後來較弱"), ("insider_buyers_90", 1, "加一關：內部人買進", "內部人自己掏錢買"),
                    ("vol_60", -1, "加一關：低波動", "回檔會比較小")],
-            "cn": [("lhb_inst_60", 1, "加一關：龍虎榜機構買超", "機構席位買進"), ("insider_net_chg", 1, "加一關：大股東增持", "公司自己人買進")]}
+            "cn": [("short_qty_chg_20", -1, "加一關：融券沒有增加", "放空的人沒有變多"), ("margin_chg_20", -1, "加一關：融資沒有增加", "借錢買股的人沒有變多"),
+                   ("lhb_inst_60", 1, "加一關：龍虎榜機構買超", "機構席位買進"), ("insider_net_chg", 1, "加一關：大股東增持", "公司自己人買進")]}
     for name, sign, label, why in more.get(ctx.market, []):
         if name not in ctx.fs.factors:
             continue
