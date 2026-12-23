@@ -665,7 +665,9 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         shares = pd.DataFrame(sh_map.reindex(codes).values[None, :].repeat(len(cal), 0), index=cal,
                               columns=codes).astype("float32")
     if not shr_hist.empty:
-        one = u.reset_index().drop_duplicates("cik").set_index("cik")["code"]
+        # a company can have several tickers (notes, preferred, warrants): its share count belongs to the one that trades most
+        main = dollar_vol.fillna(0).mean().rename("dv").to_frame().join(u["cik"]).dropna(subset=["cik"]).sort_values("dv", ascending=False)
+        one = main.reset_index().drop_duplicates("cik").set_index("cik")["code"]
         h = shr_hist.assign(code=shr_hist["cik"].map(one)).dropna(subset=["code"])
         h = today_shares(h, "shares", k)
         h["date"] = pd.to_datetime(h["date"]) + pd.Timedelta(days=SHARES_LAG)
@@ -689,9 +691,11 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["ftd_pct_20"] = W(ftd_pub, "fails", 12) / sh * 100
     # insiders (90-day window)
     if not ins.empty:
-        bv = since_start(W(ins, "ins_buy_value").fillna(0), ins)
-        sv_ = since_start(W(ins, "ins_sell_value").fillna(0), ins)
         mcap = W(price, "close") * sh
+        # typing errors in the forms (a total in the price field) give values larger than the company: leave them out
+        real = lambda c: since_start(W(ins, c).fillna(0), ins).where(lambda x: (x <= mcap * 0.1) | (x == 0) | x.isna(), 0)
+        bv, sv_ = real("ins_buy_value"), real("ins_sell_value")
+        net = (bv - sv_).sum(axis=1)
         f["insider_net_buy_90"] = (rsum(bv, 63, 0) - rsum(sv_, 63, 0)) / mcap.where(mcap > 0) * 1e4
         f["insider_buyers_90"] = rsum(since_start(W(ins, "ins_buyers").fillna(0), ins), 63, 0)
     # 13F institutional ownership (quarterly, CUSIP -> ticker via FTD map)
@@ -723,8 +727,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         g = sv.groupby("date")
         ms["全市場放空量比%"] = g["short_vol"].sum() / g["total_vol"].sum() * 100
     if not ins.empty:
-        g = ins.groupby("date")
-        ms["內部人淨買(百萬美元)"] = (g["ins_buy_value"].sum() - g["ins_sell_value"].sum()) / 1e6
+        ms["內部人淨買(百萬美元)"] = net / 1e6
 
     fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.raw = trading_context(px, vol, W(price, "close"))

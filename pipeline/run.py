@@ -89,7 +89,7 @@ def cmd_prices(a):
 
 def _factor_set(a, m, st):
     """Factors up to the last day that has prices for most stocks."""
-    from .prices import covered_day
+    from .prices import covered_day, real_sessions
     cut = last_complete_day(a.market, m.TZ)
     px = st.load("price")
     ref = st.load("quote") if a.market == "tw" else px           # Taiwan's closes come from the exchanges
@@ -97,7 +97,10 @@ def _factor_set(a, m, st):
         cut = covered_day(ref, cut)
     if not px.empty and (pd.to_datetime(px["date"]) > pd.Timestamp(cut)).any():
         log.warning("ignoring price rows after %s (session not closed, or too few stocks)", cut)
-        st._cache["price"] = px[pd.to_datetime(px["date"]) <= pd.Timestamp(cut)]
+        px = st._cache["price"] = px[pd.to_datetime(px["date"]) <= pd.Timestamp(cut)]
+    if a.market != "tw" and not px.empty:
+        st._cache["price"] = real_sessions(px)
+    del px, ref
     fs = m.build_factors(st)
     log.info("factors: %d days x %d codes, %d factors", len(fs.calendar), len(fs.codes), len(fs.factors))
     return fs

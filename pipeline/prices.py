@@ -221,6 +221,19 @@ def covered_day(df: pd.DataFrame, cut: dt.date, share: float = 0.6) -> dt.date:
     return good.index[-1].date()
 
 
+def real_sessions(df: pd.DataFrame, share: float = 0.5) -> pd.DataFrame:
+    """Drop the days on which only a few stocks have a price: a holiday with a stray quote is not a session, and on a
+    day the source lost almost everything a list would be built from the few stocks left."""
+    d = pd.to_datetime(df["date"])
+    n = d.value_counts().sort_index()
+    usual = n.rolling(41, center=True, min_periods=5).median()
+    thin = n.index[(n < share * usual).values]
+    if len(thin):
+        log.warning("%d days with prices for only a few stocks are ignored", len(thin))
+        df = df[~d.isin(thin)]
+    return df
+
+
 def _save_splits(store: Store, rows: list) -> None:
     if rows:
         df = pd.DataFrame(rows)
