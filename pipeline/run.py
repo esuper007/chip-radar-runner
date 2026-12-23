@@ -76,7 +76,7 @@ def cmd_prices(a):
     prices.update(st, m.symbols(st), years_back=a.years, last_day=last_complete_day(a.market, m.TZ),
                   track_splits=getattr(m, "TRACK_SPLITS", False))
     try:
-        prices.update_bench(st)
+        prices.update_bench(st, last_day=last_complete_day(a.market, m.TZ))
     except Exception:
         log.exception("benchmark prices failed")
     if a.market == "tw":
