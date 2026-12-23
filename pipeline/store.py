@@ -151,33 +151,6 @@ class Store:
             return set()
         return set(pd.to_datetime(df["date"].unique()).date)
 
-    # ---------- trained models (one pickle per market, replaced weekly) ----------
-    def save_models(self, bundle) -> None:
-        import pickle
-        p = self.dir / "models.pkl"
-        with open(p, "wb") as f:
-            pickle.dump(bundle, f, protocol=pickle.HIGHEST_PROTOCOL)
-        log.info("saved models (%.1f MB)", p.stat().st_size / 1e6)
-        if IN_CI:
-            if _gh("release", "view", self.tag, check=False).returncode != 0:
-                _gh("release", "create", self.tag, "--title", f"Data store: {self.market}",
-                    "--notes", "Auto-managed history store. Do not edit by hand.", "--latest=false")
-            _gh("release", "upload", self.tag, str(p), "--clobber")
-
-    def load_models(self):
-        import pickle
-        p = self.dir / "models.pkl"
-        if IN_CI and not p.exists():
-            _gh("release", "download", self.tag, "-D", str(self.dir), "--clobber", "-p", "models.pkl", check=False)
-        if not p.exists():
-            return None
-        try:
-            with open(p, "rb") as f:
-                return pickle.load(f)
-        except Exception as e:
-            log.warning("could not load saved models: %s", e)
-            return None
-
     def save_meta(self, name: str, obj) -> None:
         """Small JSON state kept next to the data (e.g. optimized parameters); uploaded right away."""
         import json

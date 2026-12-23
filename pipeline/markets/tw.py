@@ -1127,7 +1127,7 @@ def backfill_day(store: Store, d: dt.date) -> dict:
         except Exception as e:
             log.warning("exright %s: %s", first, e)
     return res
-FRESHNESS_DATASETS = ["price", "quote", "inst", "margin", "sbl", "qfii", "revenue", "daytrade", "tdcc", "insider", "exright", "tpex_ref"]
+FRESHNESS_DATASETS = ["quote", "inst", "margin", "sbl", "qfii", "revenue", "daytrade", "tdcc", "insider", "exright", "tpex_ref"]
 
 
 SOURCES = {

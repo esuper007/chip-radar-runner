@@ -1,7 +1,6 @@
 """China A-shares (Shanghai + Shenzhen) via AKShare (East Money / exchange sites).
 
   margin   融资融券明细 per stock, daily (SSE + SZSE)            backfillable by date
-  flow     主力/超大单/大单/中单/小单 净流入 (today snapshot)        daily, accumulates
   lhb      龙虎榜 机构买卖每日统计                                   backfillable by range
   gdhs     股东户数 (latest disclosure per stock)                    periodic
   ggcg     高管/大股东 增减持                                        periodic (history included)
@@ -58,39 +57,6 @@ def fetch_margin(d: dt.date) -> pd.DataFrame:
     df = df[df["code"].fillna("").str.match(CODE_RE)]
     df["date"] = pd.Timestamp(d)
     return df
-
-
-def fetch_flow(d: dt.date) -> pd.DataFrame:
-    try:
-        df = _ak().stock_individual_fund_flow_rank(indicator="今日")
-    except Exception as e:                       # East Money push2 often refuses overseas IPs
-        log.warning("em fund flow failed (%s); falling back to 10jqka", e)
-        ak = _ak()
-        ths = getattr(ak, "stock_fund_flow_individual_ths", None) or ak.stock_fund_flow_individual
-        t = ths(symbol="即时")
-        log_fields_once("ths_flow", t.columns)
-        out = pd.DataFrame({"code": _norm_code(t[_pick(t, "代码")])})
-
-        def money(x):
-            x = str(x).replace(",", "")
-            mult = 1e8 if "亿" in x else 1e4 if "万" in x else 1.0
-            try:
-                return float(re.sub(r"[^\d.\-]", "", x)) * mult
-            except ValueError:
-                return None
-        out["flow_main"] = t[_pick(t, "净额")].map(money)
-        out = out[out["code"].fillna("").str.match(CODE_RE)]
-        out["date"] = pd.Timestamp(d)
-        return out
-    log_fields_once("fund_flow", df.columns)
-    out = pd.DataFrame({"code": _norm_code(df[_pick(df, "代码")])})
-    for key, nm in (("主力净流入-净额", "main"), ("超大单净流入-净额", "xl"), ("大单净流入-净额", "l"),
-                    ("中单净流入-净额", "m"), ("小单净流入-净额", "s"), ("主力净流入-净占比", "main_pct")):
-        c = _pick(df, key)
-        out[f"flow_{nm}"] = pd.to_numeric(df[c], errors="coerce") if c else None
-    out = out[out["code"].fillna("").str.match(CODE_RE)]
-    out["date"] = pd.Timestamp(d)
-    return out
 
 
 def fetch_lhb(start: dt.date, end: dt.date) -> pd.DataFrame:
@@ -240,7 +206,7 @@ def daily(store: Store, d: dt.date) -> dict:
             m = fetch_margin(dd)
             store.append("margin", m)
             res[f"margin {dd}"] = len(m)
-    for name, fn in (("north", fetch_north), ("flow", lambda: fetch_flow(d)), ("lhb", lambda: fetch_lhb(d - dt.timedelta(days=7), d)),
+    for name, fn in (("north", fetch_north), ("lhb", lambda: fetch_lhb(d - dt.timedelta(days=7), d)),
                      ("gdhs", fetch_gdhs), ("ggcg", fetch_ggcg)):
         try:
             df = fn()
@@ -418,7 +384,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide
 
     s = pd.Timestamp(since)
-    price, mg, fl, lhb, gd, gg = (store.load(x, s) for x in ("price", "margin", "flow", "lhb", "gdhs", "ggcg"))
+    price, mg, lhb, gd, gg = (store.load(x, s) for x in ("price", "margin", "lhb", "gdhs", "ggcg"))
     nb = store.load("north", s)
     uni = store.load("universe")
     cal = pd.DatetimeIndex(sorted(pd.to_datetime(price["date"].unique())))
@@ -434,9 +400,6 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["margin_chg_5"] = pct_chg(mb, 5)
         f["short_qty_chg_20"] = pct_chg(W(mg, "short_qty", 3), 20)
         f["short_dtc"] = W(mg, "short_qty", 3) / (rsum(vol, 20) / 20).where(lambda x: x > 0)   # 融券余量/日均量
-    if not fl.empty:
-        a20 = rsum(amount, 20, 0.3).where(lambda x: x > 0)
-        f["main_flow_20"] = rsum(W(fl, "flow_main"), 20, 0.3) / a20 * 100
     if not nb.empty:
         f["north_pct"] = W(nb, "north_pct", 5)
     if not lhb.empty:
@@ -460,21 +423,18 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     ms = {}
     if not mg.empty:
         ms["融資餘額(億人民幣)"] = mg.groupby("date")["margin_bal"].sum() / 1e8
-    if not fl.empty:
-        ms["主力資金淨流入(億人民幣)"] = fl.groupby("date")["flow_main"].sum() / 1e8
     fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.raw = trading_context(px, vol, close)
     return fs_
 
 
-FRESHNESS_DATASETS = ["price", "north", "margin", "flow", "lhb", "gdhs", "ggcg"]
+FRESHNESS_DATASETS = ["price", "margin", "gdhs", "north", "lhb", "ggcg"]
 
 
 SOURCES = {
     "price": ("Yahoo Finance", False),
     "margin": ("上交所／深交所 融資融券明細（經 AKShare 擷取交易所網站）", True),
     "north": ("港交所 HKEXnews 陸股通持股", True),
-    "flow": ("東方財富／同花順 主力資金（業者自行定義大單，非官方）", False),
     "lhb": ("東方財富整理之交易所龍虎榜機構席位", False),
     "gdhs": ("東方財富整理之上市公司股東戶數公告", False),
     "ggcg": ("東方財富整理之大股東／高管增減持公告", False),

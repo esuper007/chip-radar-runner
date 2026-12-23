@@ -147,25 +147,35 @@ def parse_margin_pdf(b: bytes, d: dt.date) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- investor type (market level)
+INVESTORS = {"foreign": "海外投資家", "individual": "個人", "inv_trust": "投資信託", "corporate": "事業法人", "trust_bank": "信託銀行", "proprietary": "自己"}
+
+
 def parse_invtype(b: bytes, d: dt.date) -> pd.DataFrame:
-    rows = []
+    """Weekly value (thousand yen) bought minus sold by each kind of investor, Tokyo and Nagoya together.
+    The heading is four levels deep (自己/委託 > 個人/海外投資家/証券会社/法人 > ... > 信託銀行); an investor kind can have
+    several balance columns below it (individuals: cash and margin; foreigners: institutions and individuals)."""
     for raw in _read_excel(b):
-        txt = raw.astype(str)
-        for label, key in (("海外投資家", "foreign"), ("個人", "individual"), ("信託銀行", "trust_bank"),
-                           ("投資信託", "inv_trust"), ("事業法人", "corporate"), ("証券自己計", "proprietary")):
-            hit = txt.apply(lambda col: col.str.contains(label, na=False)).values.nonzero()
-            if len(hit[0]):
-                r = raw.iloc[hit[0][0]]
-                nums = pd.to_numeric(r, errors="coerce").dropna()
-                if len(nums) >= 3:
-                    rows.append(dict(code=key, sell=nums.iloc[0], buy=nums.iloc[1] if len(nums) > 1 else None,
-                                     net=nums.iloc[-1]))
+        t = raw.map(lambda v: re.sub(r"\s+", "", str(v)) if isinstance(v, str) else "")
+        head = next((i for i in range(min(20, len(t))) if t.iloc[i].str.contains("差引").sum() >= 5), None)
+        if head is None or head < 4:
+            continue
+        cols = [c for c in t.columns if "差引" in t.iloc[head][c]]
+        up = t.iloc[head - 4:head].replace("", None).ffill(axis=1).fillna("")
+        market = t[1].replace("", None).ffill().fillna("")
+        row = next((i for i in range(head + 1, len(t)) if "二市場" in market.iloc[i] and "金額" in t.iloc[i][2]), None)
+        if row is None:
+            continue
+        rows = []
+        for key, name in INVESTORS.items():
+            # the outermost level that names this investor decides, so foreign individuals do not count as individuals
+            hit = [c for c in cols if (n := [x.startswith(name) for x in up[c]]) and any(n)
+                   and not (key == "individual" and any(x.startswith("海外投資家") for x in up[c]))]
+            v = pd.to_numeric(raw.iloc[row][hit], errors="coerce").dropna()
+            if len(v):
+                rows.append(dict(code=key, net=float(v.sum())))
         if rows:
-            break
-    df = pd.DataFrame(rows)
-    if not df.empty:
-        df["date"] = pd.Timestamp(d)
-    return df
+            return pd.DataFrame(rows).assign(date=pd.Timestamp(d))
+    return pd.DataFrame()
 
 
 # ---------------------------------------------------------------- orchestration
@@ -180,6 +190,8 @@ def _collect(store: Store, kind: str, parser, max_files: int = 40) -> int:
         links += _links(p)
     for url in dict.fromkeys(links):
         d = _date_in(url)
+        if kind == "invtype" and (w := re.search(r"_(20\d{6})\.xlsx?$", url)):          # first and last day of the week
+            d = _date_in(w.group(1))
         if d is None or d in have:
             continue
         if kind == "short_pos" and "Short_Positions" not in url:
@@ -223,6 +235,9 @@ def fetch_universe() -> pd.DataFrame:
 
 
 def daily(store: Store, d: dt.date) -> dict:
+    old = store.load("invtype")
+    if not old.empty and "sell" in old:                  # rows read from the old layout were wrong
+        store.rewrite("invtype", old.iloc[:0][["code", "net", "date"]])
     res = {k: _collect(store, k, fn) for k, fn in
            (("short_pos", parse_short_positions), ("margin", parse_margin), ("invtype", parse_invtype))}
     uni = fetch_universe()

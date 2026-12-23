@@ -88,6 +88,31 @@ def fetch_shortsell(d: dt.date) -> pd.DataFrame:
     return pd.DataFrame([{"date": asof, "code": c, "ss_shares": v[0], "ss_value": v[1]} for c, v in rows.items()])
 
 
+DAILY_LINE = re.compile(r"^\s*(\d{1,5})\s+(.+?)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s*$")
+
+
+def parse_shortsell_day(txt: str, d: dt.date) -> pd.DataFrame:
+    i = txt.find("SHORT SELLING TURNOVER - DAILY REPORT")
+    if i < 0:
+        return pd.DataFrame()
+    j = txt.find("SHORT SELLING TURNOVER", i + 40)
+    rows = []
+    for line in txt[i:j if j > 0 else None].splitlines():
+        m = DAILY_LINE.match(line)
+        if m:
+            rows.append({"date": pd.Timestamp(d), "code": m.group(1).zfill(5), "ss_shares": num(m.group(3)), "ss_value": num(m.group(4))})
+    return pd.DataFrame(rows)
+
+
+def fetch_shortsell_day(d: dt.date) -> pd.DataFrame:
+    """A past day from the exchange's daily quotations file (kept for about two months, 23 MB each)."""
+    try:
+        txt = http_get(f"https://www.hkex.com.hk/eng/stat/smstat/dayquot/d{d:%y%m%d}e.htm", retries=1).text
+    except Exception:
+        return pd.DataFrame()                                # holiday, or no longer online
+    return parse_shortsell_day(re.sub(r"<[^>]+>", "", txt), d)
+
+
 SFC_LINE = re.compile(r"^\s*(\d{1,5})\s+(.+?)\s+([\d,]+)\s+\$\s*([\d,]+)\s*$")
 
 
@@ -217,6 +242,15 @@ def daily(store: Store, d: dt.date) -> dict:
             res[name] = len(df)
         except Exception as e:
             log.error("hk %s: %s", name, e)
+    have, n = store.dates("shortsell"), 0
+    for back in range(1, 60):                                # days on which the job ran too late or not at all
+        x = d - dt.timedelta(days=back)
+        if x.weekday() < 5 and x not in have and n < 45:
+            df = fetch_shortsell_day(x)
+            if not df.empty:
+                store.append("shortsell", df)
+                n += 1
+    res["shortsell, earlier days"] = n
     uni = fetch_universe()
     if not uni.empty:
         uni["date"] = pd.Timestamp(d)
