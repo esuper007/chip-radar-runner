@@ -66,6 +66,12 @@ def since_start(w: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def cap_day(w: pd.DataFrame, day: pd.DataFrame) -> pd.DataFrame:
+    """Net buying of one day counts for at most `day` (the average volume of a normal day), so that a single block trade
+    does not look like a quarter of steady buying."""
+    return w.clip(-day, day).where(day.notna(), w)
+
+
 def rsum(w: pd.DataFrame, n: int, minp: float = 0.6) -> pd.DataFrame:
     return w.rolling(n, min_periods=max(1, int(n * minp))).sum().astype("float32")
 

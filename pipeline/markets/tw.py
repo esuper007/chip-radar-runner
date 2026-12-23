@@ -845,7 +845,7 @@ def update_weekly_monthly(store: Store) -> None:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2012-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, streak, trading_context, wide
+    from ..factors import FactorSet, cap_day, chg, pct_chg, price_context, rsum, streak, trading_context, wide
 
     s = pd.Timestamp(since)
     price = store.load("price", s)
@@ -904,9 +904,10 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     ds = W(inst, "dealer_self")
     has_inst = W(inst, "inst_total").notna()
     fo = fo.where(has_inst)
+    day = (rsum(vol, 20) / 20).shift(1)
     for n in (20, 60):
-        f[f"foreign_net_{n}"] = bps(rsum(fo, n))
-        f[f"trust_net_{n}"] = bps(rsum(tr, n))
+        f[f"foreign_net_{n}"] = bps(rsum(cap_day(fo, day), n))
+        f[f"trust_net_{n}"] = bps(rsum(cap_day(tr, day), n))
     f["dealer_net_20"] = bps(rsum(ds, 20))
     f["foreign_streak"] = streak(fo)
     f["trust_streak"] = streak(tr)
