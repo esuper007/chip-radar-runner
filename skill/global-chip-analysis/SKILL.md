@@ -1,6 +1,6 @@
 ---
 name: "global-chip-analysis"
-description: "全球股票籌碼分析。台、美、陸股依驗證過的籌碼關卡給買進名單、續抱或換掉；港、日股只列籌碼數據。問個股或市場籌碼、現在可以買什麼、該不該續抱，或要更新籌碼雷達儀表板時使用。"
+description: "全球股票籌碼分析。台、美、陸股依驗證過的籌碼關卡給買進名單、續抱或換掉；港、日股只列籌碼數據。問個股或市場籌碼、現在可以買什麼、三個市場的資金怎麼放、該不該續抱，或要更新籌碼雷達儀表板時使用。"
 ---
 
 # 全球籌碼分析
@@ -72,7 +72,7 @@ r = next(r for r in rows if r['c'] == '2330'); ver = next(iter(s['v']))
 ## 5. 說到成績時
 
 - 一律用扣成本後的數字，和同期 ETF 並列，附最大回檔和相對最慘落後。
-- 同時說 `study.walk` 的結果（每年只用過去資料重挑關卡，比較接近真的照做會得到的成績）。`t_b` 低於 2 就說領先還不能排除運氣。
+- 同時說 `study.walk`（三市場組合是 `mix/summary.js` 的 `walk`）的結果（每年只用過去資料重挑關卡，比較接近真的照做會得到的成績）。`t_b` 低於 2 就說領先還不能排除運氣。
 - 美股回測缺少已下市公司的股價，成績偏樂觀。
 
 ## 6. 更新資料
@@ -85,6 +85,7 @@ r = next(r for r in rows if r['c'] == '2330'); ver = next(iter(s['v']))
   ```
   輸入一律寫成 `-f 'inputs[名稱]=值'`，各市場有自己的執行佇列。五個市場一起：`all-markets.yml`。重算成績與依據：`weekly-study.yml`（`inputs[market]=all`）。回補歷史：`backfill.yml`（`market`、`start`）。
 - 把 `dist` 搬進儀表板：runner repo 的 `scripts/sync.py`，用法寫在檔案開頭。
+- 對照 ETF 或匯率有缺時，觸發 `research.yml`（`inputs[task]=refs`、`inputs[market]=tw|us|cn`）重抓，再重算那個市場。
 - 失敗時先看 `dist/_logs/<市場>.log`。權杖 `DATA_TOKEN`（只能讀寫私有 repo 的內容）失效時，每個工作都會在存取資料時失敗，要請使用者更新 Secret。`SEC_CONTACT` 是 SEC 要求的聯絡 email，只能放在 Secret。
 - 期交所會限制抓取頻率，台股每天只補 6 個月的缺漏，不要加快。
 
