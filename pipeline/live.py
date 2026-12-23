@@ -1,4 +1,5 @@
-"""Live record: every day's buy list is stored as it was published and judged later with prices nobody knew then."""
+"""Live record: every day's buy list and every day's orders of the model portfolio are stored as they were published.
+The lists are judged later with prices nobody knew then; the model portfolio's past can no longer change."""
 from __future__ import annotations
 
 import numpy as np
@@ -7,7 +8,7 @@ import pandas as pd
 from .common import log
 from .strategy import Ctx
 
-DATASET = "live"
+DATASET, ORDERS = "live", "orders"
 HORIZONS = (20, 60, 120)
 SINCE = pd.Timestamp("2026-12-24")      # the record starts here; lists stored while the rule was still being built do not count
 
@@ -23,6 +24,52 @@ def record(store, asof: pd.Timestamp, versions: dict, codes: pd.Index) -> None:
     if rows:
         store.append(DATASET, pd.DataFrame(rows))
     log.info("live record: %d rows for %s", len(rows), asof.date())
+
+
+def record_orders(store, asof: pd.Timestamp, versions: dict) -> None:
+    """What the model portfolio should hold after the next session. The first decision published for a day stays."""
+    if asof < SINCE:
+        return
+    have = store.load(ORDERS)
+    done = set() if have.empty else set(have.loc[pd.to_datetime(have["date"]) == asof, "code"].str.rsplit("|", n=1).str[0])
+    rows = [{"date": asof, "code": f"{vk}|{freq}|{c}"} for vk, v in versions.items() for freq, cs in v["target"].items()
+            if f"{vk}|{freq}" not in done for c in cs]
+    if rows:
+        store.append(ORDERS, pd.DataFrame(rows))
+
+
+def load_orders(store) -> dict:
+    """{(version, freq): {date: codes to hold}} of every published day."""
+    df = store.load(ORDERS)
+    out: dict = {}
+    if not df.empty:
+        x = df["code"].str.split("|", n=2, expand=True)
+        for d, v, f, c in zip(pd.to_datetime(df["date"]), x[0], x[1], x[2]):
+            out.setdefault((v, f), {}).setdefault(d, []).append(c)
+    return out
+
+
+def forced(ctx: Ctx, orders: dict | None) -> dict | None:
+    """Published decisions by position in the calendar. A past day nobody published an order for changes nothing (None);
+    today is only fixed when its orders are already out."""
+    if not orders:
+        return None
+    col = {str(c): j for j, c in enumerate(ctx.codes)}
+    T = len(ctx.cal)
+    at = {int(ctx.cal.searchsorted(d)): [col[c] for c in cs if c in col] or None for d, cs in orders.items() if d in ctx.cal}
+    if not at:
+        return None
+    return {t: at.get(t) for t in range(min(at), T) if t in at or t < T - 1}
+
+
+def model_return(ctx: Ctx, sim) -> dict | None:
+    """The model portfolio since it went live, after costs, against the fund and the average stock."""
+    t0, T = int(ctx.cal.searchsorted(SINCE)), len(ctx.cal) - 1
+    if t0 >= T or not np.isfinite(sim.nav[t0]):
+        return None
+    grow = lambda r: float(np.prod(1 + np.nan_to_num(r[t0 + 1:])) - 1)
+    return {"from": str(ctx.cal[t0].date()), "days": T - t0, "r": round(float(sim.nav[T] / sim.nav[t0] - 1), 4),
+            "b": round(grow(ctx.bench), 4), "e": round(grow(ctx.ew), 4)}
 
 
 def evaluate(store, ctx: Ctx) -> dict:

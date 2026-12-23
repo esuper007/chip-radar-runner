@@ -52,3 +52,35 @@ def test_a_day_with_part_of_the_prices_is_not_today():
     stray = px[(px["date"] < last) | px["code"].isin(busy[:3])]                      # a holiday with three stray quotes
     assert covered_day(stray, cut) == days[-2].date()
     assert covered_day(px[px["date"] < last], cut + dt.timedelta(days=1)) == cut + dt.timedelta(days=1)   # a holiday without any row
+
+
+def test_13f_submission_text():
+    from pipeline.markets.us import _13f_table, parse_13f
+    row = lambda cu, v, n, t="SH", pc="": (f"<ns1:infoTable><ns1:nameOfIssuer>X</ns1:nameOfIssuer><ns1:cusip>{cu}</ns1:cusip><ns1:value>{v}</ns1:value>"
+                                         f"<ns1:shrsOrPrnAmt><ns1:sshPrnamt>{n}</ns1:sshPrnamt><ns1:sshPrnamtType>{t}</ns1:sshPrnamtType></ns1:shrsOrPrnAmt>"
+                                         f"{'<ns1:putCall>' + pc + '</ns1:putCall>' if pc else ''}<ns1:votingAuthority><ns1:Sole>1</ns1:Sole></ns1:votingAuthority></ns1:infoTable>")
+    text = ("<SEC-HEADER>\nCONFORMED PERIOD OF REPORT:\t20260930\n</SEC-HEADER><ns1:informationTable>" + row("037833100", "1,000", 10) + row("037833100", 500, 5)
+            + row("594918104", 300, 3) + row("594918104", 900, 9, pc="Call") + row("912828XX1", 99, 99, t="PRN") + row("17275R10", 7, 7) + "</ns1:informationTable>")
+    period, held = parse_13f(text)
+    assert period == "20260930"
+    assert held == {"037833100": [15.0, 1500.0], "594918104": [3.0, 300.0], "017275R10": [7.0, 7.0]}      # options and bonds left out, short CUSIPs padded
+    import pandas as pd
+    pos = pd.DataFrame([(m, f"C{i}", 1.0, 30e6 + i) for m in (1, 2) for i in range(6 if m == 1 else 3)], columns=["ACCESSION_NUMBER", "CUSIP", "SSHPRNAMT", "VALUE"])
+    g = _13f_table(pos, pd.Timestamp("2026-09-30")).set_index("cusip")
+    assert g.loc["C0", "n_mgr"] == 2 and g.loc["C0", "n_act"] == 1 and g["n_all"].iloc[0] == 2 and g["n_act_all"].iloc[0] == 1      # 3 stocks are too few to count
+    assert abs(g["w_act"].sum() - 1) < 1e-9
+
+
+def test_13f_counts_from_the_day_we_had_it():
+    import numpy as np
+    import pandas as pd
+    from pipeline.markets.us import f13_factors
+    cal = pd.bdate_range("2026-06-01", "2026-12-31")
+    q = [pd.Timestamp("2026-03-31"), pd.Timestamp("2026-06-30"), pd.Timestamp("2026-09-30")]
+    f = pd.DataFrame([dict(date=d, cusip="000000001", n_mgr=10 * (i + 1), n_act=i + 1, n_top=0, w_act=0.1 * (i + 1), n_all=100, n_act_all=10) for i, d in enumerate(q)])
+    f["seen"] = [pd.NaT, pd.NaT, pd.Timestamp("2026-12-07")]                 # the last quarter reached us late
+    ftd = pd.DataFrame({"date": cal[:1], "cusip": ["000000001"], "code": ["AAA"]})
+    x = f13_factors(f, ftd, cal, pd.Index(["AAA"]))["f13_breadth_chg"]["AAA"]
+    assert np.isnan(x[pd.Timestamp("2026-08-14")]) and np.isclose(x[pd.Timestamp("2026-08-17")], 10)      # 48 days after 30 June
+    changed = x.index[x.notna()]
+    assert np.isclose(x[pd.Timestamp("2026-11-18")], 10) and np.isclose(x[pd.Timestamp("2026-12-07")], 10) and len(changed)

@@ -87,20 +87,32 @@ def cmd_prices(a):
     st.push()
 
 
+# files that come out hours after the close and that the rule needs: before they are all in, a day is not complete
+SAME_DAY = {"tw": ("inst", "margin", "sbl")}
+
+
 def _factor_set(a, m, st):
-    """Factors up to the last day that has prices for most stocks."""
+    """Factors up to the last day with prices for (nearly) every stock and with the day's chip files."""
     from .prices import covered_day, real_sessions
     cut = last_complete_day(a.market, m.TZ)
-    px = st.load("price")
-    ref = st.load("quote") if a.market == "tw" else px           # Taiwan's closes come from the exchanges
+    ref = st.load("quote" if a.market == "tw" else "price")       # Taiwan's closes come from the exchanges
     if not ref.empty:
         cut = covered_day(ref, cut)
-    if not px.empty and (pd.to_datetime(px["date"]) > pd.Timestamp(cut)).any():
-        log.warning("ignoring price rows after %s (session not closed, or too few stocks)", cut)
-        px = st._cache["price"] = px[pd.to_datetime(px["date"]) <= pd.Timestamp(cut)]
-    if a.market != "tw" and not px.empty:
-        st._cache["price"] = real_sessions(px)
-    del px, ref
+    for name in SAME_DAY.get(a.market, ()):
+        df = st.load(name)
+        last = None if df.empty else pd.to_datetime(df["date"]).max().date()
+        if last and dt.timedelta(0) < cut - last <= dt.timedelta(days=5):       # a source that is dead for longer does not stop the page
+            log.info("%s is only in up to %s", name, last)
+            cut = last
+    for name in ("price", "quote", "inst") if a.market == "tw" else ("price",):
+        df = st.load(name)
+        if not df.empty and (pd.to_datetime(df["date"]) > pd.Timestamp(cut)).any():
+            log.info("%s: rows after %s are left out (that day is not complete yet)", name, cut)
+            st._cache[name] = df[pd.to_datetime(df["date"]) <= pd.Timestamp(cut)]
+        del df
+    if a.market != "tw" and not ref.empty:
+        st._cache["price"] = real_sessions(st.load("price"))
+    del ref
     fs = m.build_factors(st)
     log.info("factors: %d days x %d codes, %d factors", len(fs.calendar), len(fs.codes), len(fs.factors))
     return fs
@@ -122,11 +134,12 @@ def cmd_build(a):
     if a.market == "tw":
         qrep["tdcc_progress"] = st.load_meta("tdcc_progress")
     log.info("data quality: %d of %d checks need attention", qrep["n_fail"], qrep["n"])
-    res = gates.compute(fs, bench_series(st))
+    res = gates.compute(fs, bench_series(st), live.load_orders(st))
     lv = None
     if res:
         try:
             live.record(st, fs.calendar[-1], res["versions"], fs.codes)
+            live.record_orders(st, fs.calendar[-1], res["versions"])
             lv = live.evaluate(st, res["ctx"])
             st.push()                      # keep the day's list even if publishing fails later
         except Exception:

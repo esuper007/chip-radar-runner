@@ -176,7 +176,7 @@ class Store:
         for y in years | set(df["date"].dt.year.unique().tolist()):
             p = self._path(dataset, int(y))
             part = df[df["date"].dt.year == y]
-            part.sort_values(["date", "code"]).to_parquet(p, index=False, compression="zstd")
+            part.sort_values([k for k in ("date", "code", "cusip") if k in df.columns]).to_parquet(p, index=False, compression="zstd")
             self.dirty.add(p)
             self.replaced.add(p)
         self._cache.pop(dataset, None)

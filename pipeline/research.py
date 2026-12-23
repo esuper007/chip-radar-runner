@@ -4,6 +4,7 @@
   fill   monthly revenue (tw), shares outstanding or, with the argument `industry`, industry codes (us), industries (cn),
          benchmark fund prices (every market)
   inst   tw: 三大法人 history          f13  us: 13F history          ftd  us: fails-to-deliver history (CUSIP -> ticker)
+  f13check  us: one quarter read from the filings themselves against SEC's data set
   study  the weekly evidence, written to dist/_research/ instead of the page's folder
 
 Rule of this public repo: the log only shows field names and counts. Results go to the PRIVATE data repo.
@@ -85,13 +86,14 @@ def inst(market: str, *args) -> None:
 
 
 def f13(market: str, *args) -> None:
-    """us: 13F reports of every quarter y0..y1 with the concentrated-manager columns (dataset f13)."""
+    """us: 13F reports of every quarter y0..y1 with the concentrated-manager columns (dataset f13). From 2013 on = all: the dataset is replaced."""
     from .run import mod
     from .store import Store
     y0, y1 = int(args[0]), int(args[1])
     st = Store(market)
     st.pull()
     us = mod("us")
+    got, bad = [], 0
     for y in range(y0, y1 + 1):
         for q in (1, 2, 3, 4):
             qend = pd.Timestamp(y, 3 * q, 1) + pd.offsets.MonthEnd(0)
@@ -100,10 +102,37 @@ def f13(market: str, *args) -> None:
             try:
                 df = us.fetch_13f(y, q)
                 if not df.empty:
-                    st.append("f13", df, keys=("date", "cusip"))
+                    got.append(df)
             except Exception as e:
+                bad += 1
                 log.warning("13F %dQ%d: %s %s", y, q, type(e).__name__, str(e)[:120])
-        st.push()
+    if y0 <= 2013 and not bad:
+        st.rewrite("f13", pd.concat(got, ignore_index=True))
+    else:
+        for df in got:
+            st.append("f13", df, keys=("date", "cusip"))
+    st.push()
+    log.info("13F: %d quarters stored, %d failed", len(got), bad)
+
+
+def f13check(market: str, *args) -> None:
+    """us: read one quarter from the filings and compare it with SEC's own data set (year, quarter)."""
+    from .run import mod
+    from .store import Store
+    y, q = int(args[0]), int(args[1])
+    us = mod("us")
+    st = Store(market)
+    st.pull()
+    qend = pd.Timestamp(y, 3 * q, 1) + pd.offsets.MonthEnd(0)
+    a = st.load("f13")
+    a = a[pd.to_datetime(a["date"]) == qend].set_index("cusip")
+    b = us.fetch_13f_filings(y, q, (qend + pd.Timedelta(days=us.F13_DAYS)).date()).set_index("cusip")
+    j = a.join(b, how="inner", rsuffix="_b")
+    log.info("13F check: %d / %d managers, %d / %d concentrated, %d / %d securities, %d in both", a["n_all"].iloc[0], b["n_all"].iloc[0],
+             a["n_act_all"].iloc[0], b["n_act_all"].iloc[0], len(a), len(b), len(j))
+    for c in ("n_mgr", "n_act", "n_top", "w_act", "inst_shares"):
+        log.info("  %s: rank correlation %.4f, same value %.1f%%", c, j[c].corr(j[c + "_b"], method="spearman"),
+                 100 * ((j[c] - j[c + "_b"]).abs() <= 1e-6 * j[c].abs().clip(lower=1)).mean())
 
 
 def ftd(market: str, *args) -> None:
@@ -140,7 +169,7 @@ def study(market: str, *args) -> None:
     run.cmd_study(type("A", (), {"market": market})())
 
 
-TASKS = {"study": study, "fill": fill, "inst": inst, "f13": f13, "ftd": ftd}
+TASKS = {"study": study, "fill": fill, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
 
 
 def main() -> None:
