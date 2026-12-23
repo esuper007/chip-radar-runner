@@ -114,6 +114,46 @@ def yahoo(market: str, *args) -> None:
         log.info("%s Ticker.history (12): %s", mk, n)
 
 
+def yahoo2(market: str, *args) -> None:
+    """When the daily bar of the last session has no close yet: do hourly bars or the quote in the chart answer have it?"""
+    import yfinance as yf
+    from .run import mod
+    from .store import Store
+    st = Store(market)
+    st.pull()
+    sym = list(mod(market).symbols(st).values())
+    sym = sym[::max(1, len(sym) // 80)][:80]
+    d = yf.download(sym, period="5d", auto_adjust=False, group_by="ticker", threads=True, progress=False)
+    c = d.xs("Close", axis=1, level=1)
+    last, prev = c.index[-1], c.index[-2]
+    log.info("%s daily: last %s has %d closes, previous day %d", market, last.date(), int(c.loc[last].notna().sum()), int(c.loc[prev].notna().sum()))
+    for iv in ("60m", "15m"):
+        h = yf.download(sym, period="5d", interval=iv, auto_adjust=False, group_by="ticker", threads=True, progress=False, prepost=False)
+        hc = h.xs("Close", axis=1, level=1)
+        hc.index = hc.index.tz_convert(None) if hc.index.tz is not None else hc.index
+        day = (hc.index + pd.Timedelta(hours=mod(market).TZ)).normalize()
+        for dd in (last, prev):
+            g = hc[day == pd.Timestamp(dd.date())].ffill()
+            if len(g):
+                x = (g.iloc[-1] / c.loc[dd] - 1).abs().dropna()
+                log.info("  %s bars on %s: %d closes; gap to the daily close (n=%d): median %.4f%%, 90th pct %.4f%%", iv, dd.date(),
+                         int(g.iloc[-1].notna().sum()), len(x), x.median() * 100 if len(x) else -1, x.quantile(.9) * 100 if len(x) else -1)
+    ok = same = n = 0
+    for t in sym[:30]:
+        try:
+            tk = yf.Ticker(t)
+            tk.history(period="5d", auto_adjust=False)
+            m = tk.history_metadata or {}
+            n += 1
+            if m.get("regularMarketPrice"):
+                ok += 1
+                tm = pd.Timestamp(m["regularMarketTime"], unit="s") if not isinstance(m.get("regularMarketTime"), pd.Timestamp) else m["regularMarketTime"]
+                same += int((tm.tz_localize(None) if tm.tzinfo else tm).date() == last.date())
+        except Exception as e:
+            log.warning("meta: %s", type(e).__name__)
+    log.info("  chart quote: %d of %d have a price, %d stamped with the last session", ok, n, same)
+
+
 # ---------------------------------------------------------------- fill: one-time history for the new datasets
 def fill(market: str, *args) -> None:
     """tw: monthly revenue since 2013. us: shares outstanding as reported each quarter. Every market: benchmark fund."""
@@ -643,7 +683,7 @@ def stops(market: str, *args) -> None:
     save(f"stops_{market}.json", res)
 
 
-TASKS = {"probe": probe, "yahoo": yahoo, "fill": fill, "inst": inst, "f13": f13, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
+TASKS = {"probe": probe, "yahoo": yahoo, "yahoo2": yahoo2, "fill": fill, "inst": inst, "f13": f13, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
 
 
 def main() -> None:
