@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: research-${{ github.event.inputs.task }}-${{ github.event.inputs.market }}
+  group: research-${{ github.event.inputs.task }}-${{ github.event.inputs.market }}-${{ github.event.inputs.args }}
   cancel-in-progress: false
 jobs:
   run:

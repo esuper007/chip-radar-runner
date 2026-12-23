@@ -74,7 +74,7 @@ def _tpex_date(d: dt.date) -> str:
 # T86 changed its columns twice: 12 columns until 2014-11 (自營商 not split), 16 until 2017-12-15 (自行買賣 / 避險
 # split), 19 since (外資自營商 on its own). TPEx has the same three generations (24+ columns today).
 _INST_POS = {
-    "twse": {12: dict(fb=2, fs=3, foreign=4, tb=5, ts=6, trust=7, dealer_self=10, inst_total=11),
+    "twse": {12: dict(fb=2, fs=3, foreign=4, tb=5, ts=6, trust=7, dealer_self=8, inst_total=11),     # 淨額在買賣之前
              16: dict(fb=2, fs=3, foreign=4, tb=5, ts=6, trust=7, dealer_self=11, dealer_hedge=14, inst_total=15),
              19: dict(fb=2, fs=3, foreign=4, foreign_dealer=7, tb=8, ts=9, trust=10, dealer_self=14, dealer_hedge=17,
                       inst_total=18)},

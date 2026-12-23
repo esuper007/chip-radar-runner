@@ -86,14 +86,12 @@ def probe(market: str, *args) -> None:
 
 # ---------------------------------------------------------------- fill: one-time history for the new datasets
 def fill(market: str, *args) -> None:
-    """tw: 三大法人 of every year with the gross columns (old years were missing), monthly revenue, benchmark.
-    us: shares outstanding as reported each quarter. Every market: benchmark fund."""
+    """tw: monthly revenue since 2013. us: shares outstanding as reported each quarter. Every market: benchmark fund."""
     from . import prices
     from .run import mod
     from .store import Store
     st = Store(market)
     st.pull()
-    minutes = float(args[0]) if args else 300
     prices.update_bench(st)
     st.push()
     if market == "us":
@@ -101,39 +99,49 @@ def fill(market: str, *args) -> None:
         st.append("shares_hist", us.fetch_shares_history(2013), keys=("date", "cik"))
         st.push()
     if market == "tw":
-        tw = mod("tw")
-        tw.update_revenue(st)
+        mod("tw").update_revenue(st)
         st.push()
-        q = st.load("quote")
-        days = sorted({d.date() for d in pd.to_datetime(q["date"].unique()) if d >= pd.Timestamp("2014-01-01")}, reverse=True)
-        inst = st.load("inst")
-        done = set()
-        if not inst.empty and "foreign_gross" in inst:
-            g = inst[inst["foreign_gross"].notna()].groupby("date").size()
-            done = {d.date() for d in pd.to_datetime(g[g > 500].index)}
-        todo = [d for d in days if d not in done]
-        log.info("inst history: %d days to fetch (of %d)", len(todo), len(days))
-        t0, buf, n = time.time(), [], 0
-        for d in todo:
-            if (time.time() - t0) / 60 > minutes:
-                log.info("time budget reached; run again to continue")
-                break
-            try:
-                df = tw.fetch_inst(d)
-            except Exception as e:
-                log.warning("inst %s: %s", d, type(e).__name__)
-                continue
-            if not df.empty:
-                buf.append(df)
-                n += 1
-            if len(buf) >= 120:
-                st.append("inst", pd.concat(buf, ignore_index=True))
-                buf = []
-                st.push()
-        if buf:
+
+
+def inst(market: str, *args) -> None:
+    """tw: 三大法人 with the gross (buy + sell) columns for the years y0..y1, newest first; run again to continue."""
+    from .run import mod
+    from .store import Store
+    y0, y1 = int(args[0]), int(args[1])
+    minutes = float(args[2]) if len(args) > 2 else 330
+    st = Store(market)
+    st.pull()
+    tw = mod("tw")
+    q = st.load("quote")
+    days = sorted({d.date() for d in pd.to_datetime(q["date"].unique()) if y0 <= d.year <= y1}, reverse=True)
+    have = st.load("inst")
+    done = set()
+    if not have.empty and "foreign_gross" in have:
+        g = have[have["foreign_gross"].notna()].groupby("date").size()
+        done = {d.date() for d in pd.to_datetime(g[g > 500].index)}
+    todo = [d for d in days if d not in done]
+    log.info("inst %d-%d: %d days to fetch (of %d)", y0, y1, len(todo), len(days))
+    t0, buf, n = time.time(), [], 0
+    for d in todo:
+        if (time.time() - t0) / 60 > minutes:
+            log.info("time budget reached; run again to continue")
+            break
+        try:
+            df = tw.fetch_inst(d)
+        except Exception as e:
+            log.warning("inst %s: %s", d, type(e).__name__)
+            continue
+        if not df.empty:
+            buf.append(df)
+            n += 1
+        if len(buf) >= 120:
             st.append("inst", pd.concat(buf, ignore_index=True))
-        st.push()
-        log.info("inst history: %d days stored", n)
+            buf = []
+            st.push()
+    if buf:
+        st.append("inst", pd.concat(buf, ignore_index=True))
+    st.push()
+    log.info("inst %d-%d: %d days stored", y0, y1, n)
 
 
 # ---------------------------------------------------------------- loading
@@ -558,7 +566,7 @@ def stops(market: str, *args) -> None:
     save(f"stops_{market}.json", res)
 
 
-TASKS = {"probe": probe, "fill": fill, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
+TASKS = {"probe": probe, "fill": fill, "inst": inst, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
 
 
 def main() -> None:
