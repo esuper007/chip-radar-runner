@@ -1,0 +1,41 @@
+name: research
+# Run one research task (probe a source, fill a dataset, test a strategy) on the private data store.
+# Results go to dist/_research in the PRIVATE data repo; the public log only shows field names and counts.
+on:
+  workflow_dispatch:
+    inputs:
+      task: { description: "task name (see pipeline/research.py)", default: probe, required: true }
+      market: { description: "tw / us / jp / hk / cn", default: tw, required: true }
+      args: { description: "extra arguments", default: "", required: false }
+permissions:
+  contents: read
+concurrency:
+  group: research-${{ github.event.inputs.task }}-${{ github.event.inputs.market }}
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      DATA_REPO: ${{ vars.DATA_REPO || 'esuper007/chip-radar' }}
+      DATA_TOKEN: ${{ secrets.DATA_TOKEN }}
+      GH_TOKEN: ${{ secrets.DATA_TOKEN }}
+      GH_REPO: ${{ vars.DATA_REPO || 'esuper007/chip-radar' }}
+      SEC_CONTACT: ${{ secrets.SEC_CONTACT }}
+      MARKET: _research
+      TASK: ${{ github.event.inputs.task }}
+      TASK_MARKET: ${{ github.event.inputs.market }}
+      TASK_ARGS: ${{ github.event.inputs.args }}
+    steps:
+      - name: Check secrets
+        run: '[ -n "$DATA_TOKEN" ] || { echo "::error::DATA_TOKEN secret is missing"; exit 1; }'
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: "${{ env.DATA_REPO }}", token: "${{ secrets.DATA_TOKEN }}", ref: dist, path: dist }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - name: Run the task
+        run: python -m pipeline.research "$TASK" "$TASK_MARKET" $TASK_ARGS
+      - name: Publish results to the private repo
+        run: '[ -d dist/_research ] && bash scripts/publish_dist.sh || echo "no result files"'
