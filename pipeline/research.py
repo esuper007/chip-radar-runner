@@ -236,6 +236,30 @@ def f13(market: str, *args) -> None:
         st.push()
 
 
+def ftd(market: str, *args) -> None:
+    """us: SEC fails-to-deliver files of the years y0..y1. Besides the fails they say which ticker a CUSIP had,
+    which the 13F reports need (without the old files, companies that disappeared before 2017 cannot be matched)."""
+    from .run import mod
+    from .store import Store
+    y0, y1 = int(args[0]), int(args[1])
+    st = Store(market)
+    st.pull()
+    us = mod("us")
+    have = {(d.year, d.month, d.day <= 15) for d in pd.to_datetime(st.load("ftd")["date"].unique())} if not st.load("ftd").empty else set()
+    n = 0
+    for y in range(y0, y1 + 1):
+        for m in range(1, 13):
+            for half in ("a", "b"):
+                if (y, m, half == "a") in have:
+                    continue
+                df = us.fetch_ftd(y, m, half)
+                if not df.empty:
+                    st.append("ftd", df)
+                    n += 1
+        st.push()
+    log.info("fails-to-deliver: %d half-month files added", n)
+
+
 # ---------------------------------------------------------------- loading
 def liquid_codes(st, min_value: float) -> set:
     """Codes whose 20-day average traded value ever reached the minimum. The others can never be picked, so leaving
@@ -683,7 +707,7 @@ def stops(market: str, *args) -> None:
     save(f"stops_{market}.json", res)
 
 
-TASKS = {"probe": probe, "yahoo": yahoo, "yahoo2": yahoo2, "fill": fill, "inst": inst, "f13": f13, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
+TASKS = {"probe": probe, "yahoo": yahoo, "yahoo2": yahoo2, "fill": fill, "inst": inst, "f13": f13, "ftd": ftd, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
 
 
 def main() -> None:
