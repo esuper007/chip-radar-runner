@@ -294,20 +294,22 @@ def next_day(last: pd.Timestamp, freq: str, anchor: int, phase: int) -> str:
 def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str, n: int = N) -> dict:
     """The model portfolio that really follows the rule: what it holds, since when, at what price, and what to do next."""
     t = len(ctx.cal) - 1
-    r = S.pct_rank(tot, ctx.ok)[t]
+    r = S.pct_rank(tot, ctx.ok)[max(0, t - 9):]
     names = ctx.fs.meta["name"] if "name" in ctx.fs.meta else pd.Series(dtype=str)
     nm = lambda j: str(names.get(ctx.codes[j], "") or ctx.codes[j])
     held, closed = [], []
     for a, b, j, v in sim.trades:
         row = {"c": str(ctx.codes[j]), "n": nm(j), "d": str(ctx.cal[a].date()), "r": round(float(v), 4)}     # r includes dividends and costs
         if b < 0:
-            rk = float(r[j]) if np.isfinite(r[j]) else 0.0
-            row.update({"k": points(rk), "s": "keep" if rk >= KEEP else "next" if rk >= EXIT or not np.isfinite(ctx.px[t, j]) else "sell"})
+            seen = r[np.isfinite(r[:, j]), j]                      # no price today (halted, or not in yet): the last total counts
+            rk = float(seen[-1]) if len(seen) else None
+            row.update({"k": None if rk is None else points(rk), "s": "none" if rk is None else "keep" if rk >= KEEP else
+                        "next" if rk >= EXIT or not np.isfinite(ctx.px[t, j]) else "sell"})
             held.append(row)
         elif b >= t - 45:
             row["x"] = str(ctx.cal[b].date())
             closed.append(row)
-    held.sort(key=lambda z: -z["k"])
+    held.sort(key=lambda z: -1 if z["k"] is None else z["k"], reverse=True)
     sig = S.schedule(ctx.cal, freq, ANCHOR[ctx.market], 0 if freq == "M" else Q_PHASE[ctx.market])
     out = {"held": held, "closed": sorted(closed, key=lambda z: z["x"], reverse=True)[:20], "last": str(ctx.cal[sig[sig <= t][-1]].date()),
            "today": bool(t in set(sig.tolist())), "next": next_day(ctx.cal[t], freq, ANCHOR[ctx.market], Q_PHASE[ctx.market]), "buys": []}

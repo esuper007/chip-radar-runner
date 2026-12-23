@@ -1,7 +1,7 @@
 """Helper of the scheduled task that keeps the dashboard page up to date. Runs in the task's own workspace.
 
-  python3 scripts/sync.py refresh [--all]                  start the daily job of every market whose results are old, wait up to 9 minutes
-  python3 scripts/sync.py wait                             wait another 9 minutes
+  python3 scripts/sync.py refresh [--all]                  start the daily job of every market whose results are old, wait up to 8 minutes
+  python3 scripts/sync.py wait                             wait another 8 minutes
   python3 scripts/sync.py collect OUT PREV                 copy the published results to OUT/data, list the files that changed since
                                                            PREV (= data/_sync.json of the page, "-" if there is none)
   python3 scripts/sync.py remind OUT WATCH PREFS STATE     text of the reminder; the new state is written to OUT/state.json
@@ -86,7 +86,7 @@ def refresh(force: bool) -> None:
     if not old:
         sys.exit(3)
     time.sleep(15)
-    wait(9)
+    wait(8)
 
 
 def wait(minutes: float) -> None:
@@ -150,7 +150,7 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
         late = (expected(m) - dt.date.fromisoformat(s["asof"])).days
         cur["late"] = late > 4
         if cur["late"] and not was.get("late"):
-            lines.append(f"資料停在 {s['asof']}，已經 {late} 天沒有更新")
+            lines.append(f"資料停在 {s['asof']}，已經 {late} 天沒有更新（連假期間屬正常）")
         for x in cur["data"]:
             if x not in was.get("data", []):
                 lines.append(f"資料檢查需要注意：{x}")
@@ -172,16 +172,19 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
                     cur["next"] = was.get("next")
             else:
                 cur["next"] = was.get("next")
+            waiting = []
             for c in mine:
                 r = rows.get(c)
                 k = (r or {}).get("k", {}).get(vk, [None])[0]
                 st = "none" if k is None else "keep" if k >= 100 - R["keep"] else "wait" if k >= 100 - R["exit"] else "out"
                 cur["own"][c] = st
-                if st == was.get("own", {}).get(c) or st == "none" or (st == "keep" and c not in was.get("own", {})):
-                    continue
-                bad = [s["gates"][g]["name"] for g in s["v"][vk]["gates"] if (r["g"].get(g) or 0) < R["pass"]]
-                why = f"（總分 {k}{'，沒過：' + '、'.join(bad) if bad else ''}）"
-                lines.append({"out": "你的持股該換掉：", "wait": "你的持股掉出前 15%，下次調整日賣：", "keep": "你的持股回到續抱："}[st] + nm(c, r["n"]) + why)
+                if st == "wait" and b["today"] and s["asof"] != was.get("asof"):
+                    waiting.append(f"{nm(c, r['n'])}（總分 {k}）")
+                if st == "out" and was.get("own", {}).get(c) != "out":          # a dip out of the top 15% needs no action before the next adjustment day
+                    bad = [s["gates"][g]["name"] for g in s["v"][vk]["gates"] if (r["g"].get(g) or 0) < R["pass"]]
+                    lines.append(f"你的股票 {nm(c, r['n'])}：總分 {k}，跌破 {100 - R['exit']}，持有的話該換掉{'（沒過：' + '、'.join(bad) + '）' if bad else ''}")
+            if waiting:
+                lines.append(f"今天是調整日，你的股票掉出前 {R['keep']}%、持有的話這次換掉：{'、'.join(waiting)}")
         new["markets"][m] = cur
         if lines:
             msg += [f"【{name}】資料日 {s['asof']}"] + ["・" + x for x in lines]
@@ -196,7 +199,7 @@ if __name__ == "__main__":
     if c == "refresh":
         refresh("--all" in a)
     elif c == "wait":
-        wait(9)
+        wait(8)
     elif c == "collect":
         collect(Path(a[0]), a[1])
     elif c == "remind":
