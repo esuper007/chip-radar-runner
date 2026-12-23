@@ -148,8 +148,20 @@ def survivorship(store: Store, fs) -> dict:
     return out
 
 
+def fund_days(store: Store, calendar: pd.DatetimeIndex) -> list[dict]:
+    """The index fund needs a price on the last session, or the comparison with it is off by that day."""
+    if store.market not in CORE:                # no results to compare
+        return []
+    from .prices import BENCH
+    df = store.load("bench")
+    d = pd.DatetimeIndex(pd.to_datetime(df["date"])) if not df.empty else pd.DatetimeIndex([])
+    missing = [str(x.date()) for x in calendar[-20:] if x not in d]
+    detail = (f"最新 {d.max().date()}" if len(d) else "沒有資料") + (f"；近 20 個交易日缺 {'、'.join(missing)}，缺的那天當成沒有漲跌" if missing else "，近 20 個交易日沒有缺漏")
+    return [dict(name=f"對照的 ETF（{BENCH[store.market][2]}）", ok=calendar[-1] in d, detail=detail)]
+
+
 def report(store: Store, fs, datasets: list[str], sources: dict) -> dict:
-    checks = fetch_checks(store) + list(getattr(fs, "quality", []) or []) + completeness(store, datasets, fs.calendar)
+    checks = fetch_checks(store) + list(getattr(fs, "quality", []) or []) + completeness(store, datasets, fs.calendar) + fund_days(store, fs.calendar)
     n_fail = sum(1 for c in checks if not c["ok"])
     try:
         surv = survivorship(store, fs)

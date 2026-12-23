@@ -5,7 +5,7 @@
          benchmark fund prices (every market)
   inst   tw: 三大法人 history          f13  us: 13F history          ftd  us: fails-to-deliver history (CUSIP -> ticker)
   f13check  us: one quarter read from the filings themselves against SEC's data set
-  fx     tw: the exchange rates of the three-market portfolio, read again
+  refs   what the results are compared with, read again: the index fund (tw, us, cn) and the exchange rates (tw)
   study  the weekly evidence, written to dist/_research/ instead of the page's folder
 
 Rule of this public repo: the log only shows field names and counts. Results go to the PRIVATE data repo.
@@ -45,12 +45,15 @@ def fill(market: str, *args) -> None:
         st.push()
 
 
-def fx(market: str, *args) -> None:
+def refs(market: str, *args) -> None:
     from . import prices
+    from .run import last_complete_day, mod
     from .store import Store
-    st = Store("tw")
+    st = Store(market)
     st.pull()
-    prices.update_fx(st)
+    prices.update_bench(st, last_day=last_complete_day(market, mod(market).TZ))
+    if market == "tw":
+        prices.update_fx(st)
     st.push()
 
 
@@ -179,7 +182,7 @@ def study(market: str, *args) -> None:
     run.cmd_study(type("A", (), {"market": market})())
 
 
-TASKS = {"study": study, "fill": fill, "fx": fx, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
+TASKS = {"study": study, "fill": fill, "refs": refs, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
 
 
 def main() -> None:

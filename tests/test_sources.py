@@ -172,6 +172,26 @@ def test_exchange_rates(monkeypatch):
     assert prices.fx_series(st)["usd"] == [31.0] * 30 + [32.0] * 10
 
 
+def test_every_recent_session_of_the_fund_has_a_price(monkeypatch):
+    import pandas as pd
+
+    from pipeline import prices
+    ix = pd.bdate_range("2026-12-01", periods=8)
+    full = pd.Series([100, 101, 102, 103, 104, 105, 106, 100.0], index=ix)
+    df = pd.DataFrame({"date": ix, "code": "F", "adj_close": full.values, "close": full.values * 2})
+    part = df.drop(index=[3, 6, 7])                                    # Yahoo leaves out three sessions
+    old = pd.DataFrame({"date": ix[:4], "code": "F", "adj_close": full.values[:4] * 0.5})     # stored before a dividend changed the level
+    asked = []
+
+    def close(sym, d):
+        asked.append(d)
+        return (200.0, 1.0) if d == ix[7] else None
+    monkeypatch.setattr(prices, "_session_close", close)
+    s, lost = prices.fill_sessions(part, old, ix, "F")
+    assert abs(s[ix[3]] - 103) < 1e-9 and s[ix[7]] == 100 and lost == [ix[6]] and asked == [ix[6], ix[7]]
+    assert s.index.is_monotonic_increasing and len(s) == 7
+
+
 def test_official_rate_table():
     from pipeline import prices
     names = {"USDTWD": "NTD/USD", "USDCNY": "CNY/USD"}

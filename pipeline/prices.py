@@ -119,7 +119,7 @@ BENCH = {"tw": ("0050", "0050.TW", "元大台灣50"), "us": ("SPY", "SPY", "S&P 
          "jp": ("1306", "1306.T", "TOPIX ETF")}
 
 
-def update_bench(store: Store, years_back: int = 14) -> None:
+def update_bench(store: Store, years_back: int = 14, last_day: dt.date | None = None) -> None:
     """Whole history every time: one symbol, and dividends change the entire adjusted series."""
     code, sym, _ = BENCH[store.market]
     today = dt.date.today()
@@ -127,14 +127,54 @@ def update_bench(store: Store, years_back: int = 14) -> None:
     if df.empty:
         log.warning("benchmark %s: no data", code)
         return
-    df = df.sort_values("date").drop_duplicates("date", keep="last")
+    df = df.assign(date=pd.to_datetime(df["date"])).sort_values("date").drop_duplicates("date", keep="last")
+    if last_day is not None:
+        df = df[df["date"] <= pd.Timestamp(last_day)]             # without a session that is still open
     jump = df["adj_close"].pct_change().abs()
     old = store.load("bench")
     if not old.empty and len(df) < 0.9 * len(old):
         log.warning("benchmark %s: only %d rows (had %d), keeping the stored series", code, len(df), len(old))
         return
-    log.info("benchmark %s: %d days, %d daily moves above 15%%", code, len(df), int((jump > 0.15).sum()))
-    store.rewrite("bench", df[["date", "code", "adj_close"]])
+    have, lost = fill_sessions(df, old, recent_sessions(store, last_day), sym)
+    log.info("benchmark %s: %d days, %d daily moves above 15%%, %d sessions filled in, still missing: %s", code, len(have),
+             int((jump > 0.15).sum()), len(have) - len(df), ", ".join(str(d.date()) for d in lost) or "none")
+    store.rewrite("bench", pd.DataFrame({"date": have.index, "code": code, "adj_close": have.values}))
+
+
+def recent_sessions(store: Store, last_day: dt.date | None = None, days: int = 90) -> pd.DatetimeIndex:
+    """The latest days on which at least half of the usual number of stocks have a price."""
+    end = last_day or dt.date.today()
+    p = store.load("price", since=end - dt.timedelta(days=days))
+    if p.empty:
+        return pd.DatetimeIndex([])
+    n = pd.to_datetime(p["date"]).value_counts().sort_index()
+    return pd.DatetimeIndex(n.index[(n >= 0.5 * n.median()).values & (n.index <= pd.Timestamp(end))])
+
+
+def fill_sessions(df: pd.DataFrame, old: pd.DataFrame, days: pd.DatetimeIndex, sym: str) -> tuple[pd.Series, list]:
+    """Yahoo's daily bars leave out a recent session now and then, or lose one they had. A session without a price would count
+    as "no change" for the fund while the stocks compared with it did move (a day of -4% is 0.4 points a year).
+    First choice: the price stored for that day by an earlier run; then the quote or the hourly bars of that day.
+    -> (adjusted closes, sessions that are still missing)"""
+    x = df.set_index("date")
+    s, adj = x["adj_close"].astype("float64"), (x["adj_close"] / x["close"]).astype("float64")
+    had = old.assign(date=pd.to_datetime(old["date"])).drop_duplicates("date", keep="last").set_index("date")["adj_close"] if len(old) else pd.Series(dtype="float64")
+    lost = []
+    for d in days:
+        if d in s.index or d < s.index[0]:
+            continue
+        p = s.index[s.index < d][-1]                              # the session before
+        if d in had.index and p in had.index:
+            v = float(had[d] / had[p] * s[p])
+        else:
+            q = _session_close(sym, d)
+            v = q[0] * float(adj[p]) if q else None
+        if v is None:
+            lost.append(d)
+            continue
+        s.loc[d], adj.loc[d] = v, adj[p]
+        s, adj = s.sort_index(), adj.sort_index()
+    return s, lost
 
 
 FX = {"USDTWD": "TWD=X", "USDCNY": "CNY=X"}
@@ -266,6 +306,32 @@ def bench_series(store: Store) -> pd.Series | None:
     return s[~s.index.duplicated(keep="last")]
 
 
+def _session_close(symbol: str, day: pd.Timestamp):
+    """(price, volume) at the end of that session; None when there was no trade that day, False when the request failed."""
+    import yfinance as yf
+    try:
+        tk = yf.Ticker(symbol)
+        tk.history(period="1d", auto_adjust=False)
+        m = tk.history_metadata or {}
+        px, tm = m.get("regularMarketPrice"), m.get("regularMarketTime")
+        if not px or tm is None:
+            return False
+        ts = pd.Timestamp(tm, unit="s") if isinstance(tm, (int, float)) else pd.Timestamp(tm)
+        if ts.tzinfo is None:
+            ts = ts + pd.Timedelta(seconds=int(m.get("gmtoffset") or 0))
+        else:
+            ts = ts.tz_convert(m.get("exchangeTimezoneName") or "UTC").tz_localize(None)
+        if ts.normalize() < day:
+            return None
+        if ts.normalize() == day:
+            return float(px), float(m.get("regularMarketVolume") or np.nan)
+        h = tk.history(start=str(day.date()), end=str((day + pd.Timedelta(days=1)).date()), interval="60m", auto_adjust=False)
+        h = h.dropna(subset=["Close"]) if h is not None and len(h) else h
+        return (float(h["Close"].iloc[-1]), float(h["Volume"].sum())) if h is not None and len(h) else None
+    except Exception:
+        return False
+
+
 def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date, workers: int = 8,
                 budget: float = 900) -> pd.DataFrame:
     """Closes of the last session that Yahoo's daily bars do not have yet.
@@ -287,7 +353,6 @@ def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date
     todo = [c for c in symbols if c in prev and c not in got]
     if len(todo) < 0.03 * max(1, len(prev)):              # a normal day: a few stocks simply did not trade
         return pd.DataFrame(columns=cols)
-    import yfinance as yf
     from concurrent.futures import ThreadPoolExecutor
     t0 = time.time()
 
@@ -295,27 +360,8 @@ def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date
         """The row, None when the stock did not trade that day, False when the request failed."""
         if time.time() - t0 > budget:
             return None
-        try:
-            tk = yf.Ticker(symbols[c])
-            tk.history(period="1d", auto_adjust=False)
-            m = tk.history_metadata or {}
-            px, tm = m.get("regularMarketPrice"), m.get("regularMarketTime")
-            if not px or tm is None:
-                return False
-            ts = pd.Timestamp(tm, unit="s") if isinstance(tm, (int, float)) else pd.Timestamp(tm)
-            if ts.tzinfo is None:
-                ts = ts + pd.Timedelta(seconds=int(m.get("gmtoffset") or 0))
-            else:
-                ts = ts.tz_convert(m.get("exchangeTimezoneName") or "UTC").tz_localize(None)
-            if ts.normalize() < day:
-                return None
-            if ts.normalize() == day:
-                return day, c, float(px), float(px), float(m.get("regularMarketVolume") or np.nan)
-            h = tk.history(start=str(day.date()), end=str((day + pd.Timedelta(days=1)).date()), interval="60m", auto_adjust=False)
-            h = h.dropna(subset=["Close"]) if h is not None and len(h) else h
-            return (day, c, float(h["Close"].iloc[-1]), float(h["Close"].iloc[-1]), float(h["Volume"].sum())) if h is not None and len(h) else None
-        except Exception:
-            return False
+        x = _session_close(symbols[c], day)
+        return (day, c, x[0], x[0], x[1]) if x else x
     probe = [quote(c) for c in todo[::max(1, len(todo) // 25)][:25]]
     if sum(bool(x) for x in probe) < 5:                   # a holiday: nobody has a price stamped with that day
         log.info("last session %s: no quotes for that day (holiday?), %d codes without a bar", last_day, len(todo))
