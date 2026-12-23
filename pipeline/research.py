@@ -84,6 +84,36 @@ def probe(market: str, *args) -> None:
             log.warning("%s failed: %s", name, str(e)[:160].replace("\n", " "))
 
 
+def yahoo(market: str, *args) -> None:
+    """How many closes Yahoo returns for each of the last days, by three ways of asking (counts only)."""
+    import yfinance as yf
+    from .run import mod
+    from .store import Store
+    log.info("yfinance %s", yf.__version__)
+    for mk in ("us", "hk", "jp", "cn"):
+        st = Store(mk)
+        st.pull()
+        sym = list(mod(mk).symbols(st).values())
+        step = max(1, len(sym) // 60)
+        sym = sym[::step][:60]
+        start = (dt.date.today() - dt.timedelta(days=9)).isoformat()
+        for nm, kw in (("start", dict(start=start)), ("period", dict(period="5d")), ("start+end", dict(start=start, end=(dt.date.today() + dt.timedelta(days=2)).isoformat()))):
+            df = yf.download(sym, auto_adjust=False, group_by="ticker", threads=True, progress=False, **kw)
+            c = df.xs("Close", axis=1, level=1)
+            a = df.xs("Adj Close", axis=1, level=1)
+            v = df.xs("Volume", axis=1, level=1)
+            log.info("%s %s: %s", mk, nm, {str(d.date()): (int(c.loc[d].notna().sum()), int(a.loc[d].notna().sum()), int(v.loc[d].notna().sum())) for d in c.index[-5:]})
+        n = {}
+        for t in sym[:12]:
+            try:
+                h = yf.Ticker(t).history(period="5d", auto_adjust=False)
+                for d in h.index[h["Close"].notna()]:
+                    n[str(d.date())] = n.get(str(d.date()), 0) + 1
+            except Exception as e:
+                n["err " + type(e).__name__] = n.get("err " + type(e).__name__, 0) + 1
+        log.info("%s Ticker.history (12): %s", mk, n)
+
+
 # ---------------------------------------------------------------- fill: one-time history for the new datasets
 def fill(market: str, *args) -> None:
     """tw: monthly revenue since 2013. us: shares outstanding as reported each quarter. Every market: benchmark fund."""
@@ -613,7 +643,7 @@ def stops(market: str, *args) -> None:
     save(f"stops_{market}.json", res)
 
 
-TASKS = {"probe": probe, "fill": fill, "inst": inst, "f13": f13, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
+TASKS = {"probe": probe, "yahoo": yahoo, "fill": fill, "inst": inst, "f13": f13, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
 
 
 def main() -> None:
