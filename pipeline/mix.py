@@ -141,7 +141,7 @@ def compute(folder: Path) -> dict | None:
     if walked is not None:                                  # the gates chosen again every January from past years only
         wc, y = align(walked, fx)
         ref = {s: combine(wc, {m: y[m]["b"].values for m in MARKETS}, w, cost=False) for s, w in SPLITS.items()}
-        out["walk"] = {"from": str(wc[0].date()), **{s: {q: result(wc, combine(wc, {m: y[m][q].values for m in MARKETS}, w), ref[s], detail=False)["full"]
+        out["walk"] = {"from": str(wc[1].date()), **{s: {q: result(wc, combine(wc, {m: y[m][q].values for m in MARKETS}, w), ref[s], detail=False)["full"]
                                                          for q in ("sharpe", "ann")} for s, w in SPLITS.items()}}
     return out
 

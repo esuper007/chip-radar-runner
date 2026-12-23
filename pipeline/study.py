@@ -138,7 +138,7 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
         go(f"不另外放{nm}，{G.N} 檔平均分", f"{fund}有一半以上是{nm}，這樣做等於重押它會輸給大盤", core=False)
     go("只在調整日賣，平常都不動", "總分掉很多也等到下次調整日。成績差不多時，保留能早一點換掉的規則", exit_=None)
     known = ctx.extra["buy"] & np.all([np.isfinite(Gp[k]) for k in keys], axis=0)
-    go("只看總分，不要求每一關都過", "某一關很差可以靠別關補回來。成績差不多時，保留比較容易自己檢查的規則", buy_=known)
+    go("只看總分，不要求每一關都過", "某一關很差可以靠別關補回來。不同市場、檔數和頻率的結果不一致，差距在統計上不明顯，所以保留比較容易自己檢查的規則", buy_=known)
 
     def stop(name, why, bad):                    # a price stop: the stock is sold (and replaced) the day the condition is true
         r = S.pct_rank(tot, ctx.ok)
