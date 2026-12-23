@@ -152,13 +152,16 @@ def bench_series(store: Store) -> pd.Series | None:
         return None
     s = df.assign(date=pd.to_datetime(df["date"])).set_index("date")["adj_close"].sort_index()
     return s[~s.index.duplicated(keep="last")]
+
+
 def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date, workers: int = 8,
                 budget: float = 900) -> pd.DataFrame:
     """Closes of the last session that Yahoo's daily bars do not have yet.
 
-    From local midnight until the next open Yahoo often returns the last bar without a close (volume only), so a job
-    that starts late would see almost no stock on the latest day. The quote that comes with each chart answer
-    (regularMarketPrice and its time) is that session's official close; it is used until the daily bar is complete."""
+    For hours after a session Yahoo often returns its bar without a close (volume only), so a job would see only part
+    of the stocks on the latest day. The quote that comes with each chart answer (regularMarketPrice and its time) is
+    that session's official close; when the next session has already opened, the last hourly bar of the wanted day is
+    used. Both are replaced by the daily bar as soon as it is complete."""
     cols = ["date", "code", "adj_close", "close", "volume"]
     d = pd.to_datetime(recent["date"])
     day = pd.Timestamp(last_day)
@@ -168,14 +171,16 @@ def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date
     if before.empty:
         return pd.DataFrame(columns=cols)
     prev = set(recent.loc[d == before.max(), "code"])
-    todo = [c for c in symbols if c in prev and c not in set(recent.loc[d == day, "code"])]
-    if len(todo) < 0.1 * max(1, len(prev)):               # a normal day: a few stocks simply did not trade
+    got = set(recent.loc[d == day, "code"])
+    todo = [c for c in symbols if c in prev and c not in got]
+    if len(todo) < 0.03 * max(1, len(prev)):              # a normal day: a few stocks simply did not trade
         return pd.DataFrame(columns=cols)
     import yfinance as yf
     from concurrent.futures import ThreadPoolExecutor
     t0 = time.time()
 
     def quote(c):
+        """The row, None when the stock did not trade that day, False when the request failed."""
         if time.time() - t0 > budget:
             return None
         try:
@@ -184,41 +189,60 @@ def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date
             m = tk.history_metadata or {}
             px, tm = m.get("regularMarketPrice"), m.get("regularMarketTime")
             if not px or tm is None:
-                return None
+                return False
             ts = pd.Timestamp(tm, unit="s") if isinstance(tm, (int, float)) else pd.Timestamp(tm)
             if ts.tzinfo is None:
                 ts = ts + pd.Timedelta(seconds=int(m.get("gmtoffset") or 0))
             else:
                 ts = ts.tz_convert(m.get("exchangeTimezoneName") or "UTC").tz_localize(None)
-            if ts.normalize() != day:
+            if ts.normalize() < day:
                 return None
-            return day, c, float(px), float(px), float(m.get("regularMarketVolume") or np.nan)
+            if ts.normalize() == day:
+                return day, c, float(px), float(px), float(m.get("regularMarketVolume") or np.nan)
+            h = tk.history(start=str(day.date()), end=str((day + pd.Timedelta(days=1)).date()), interval="60m", auto_adjust=False)
+            h = h.dropna(subset=["Close"]) if h is not None and len(h) else h
+            return (day, c, float(h["Close"].iloc[-1]), float(h["Close"].iloc[-1]), float(h["Volume"].sum())) if h is not None and len(h) else None
         except Exception:
-            return None
+            return False
     probe = [quote(c) for c in todo[::max(1, len(todo) // 25)][:25]]
-    if sum(x is not None for x in probe) < 5:             # a holiday: nobody has a quote stamped with that day
+    if sum(bool(x) for x in probe) < 5:                   # a holiday: nobody has a price stamped with that day
         log.info("last session %s: no quotes for that day (holiday?), %d codes without a bar", last_day, len(todo))
         return pd.DataFrame(columns=cols)
-    with ThreadPoolExecutor(workers) as ex:
-        rows = [x for x in ex.map(quote, todo) if x is not None]
-    log.info("last session %s: daily bars missing for %d of %d codes, %d closes taken from the quote", last_day,
-             len(todo), len(prev), len(rows))
+    rows, left = [], todo
+    for k in range(4):                                    # Yahoo refuses some requests when it is busy: ask again, more slowly
+        with ThreadPoolExecutor(workers if k == 0 else 4) as ex:
+            res = list(ex.map(quote, left))
+        rows += [x for x in res if x]
+        left = [c for c, x in zip(left, res) if x is False]
+        if len(left) < 0.01 * len(prev) or time.time() - t0 > budget:
+            break
+        time.sleep(20 * (k + 1))
+    log.info("last session %s: daily bars missing for %d of %d codes, %d closes taken from quotes, %d requests failed", last_day,
+             len(todo), len(prev), len(rows), len(left))
     return pd.DataFrame(rows, columns=cols)
 
 
-def covered_day(df: pd.DataFrame, cut: dt.date, share: float = 0.6) -> dt.date:
-    """The last day (<= cut) with prices for at least `share` of the usual number of stocks. A day with only a
-    handful of prices must not become the page's "today": every list would be built from those few stocks."""
+def covered_day(df: pd.DataFrame, cut: dt.date, share: float = 0.95) -> dt.date:
+    """The last day (<= cut) with a price for at least `share` of the stocks that normally trade every day.
+    A day whose prices are only partly in must not become the page's "today": stocks without a price would drop
+    out of every list. Stocks that rarely trade are not counted, some markets report those a day later."""
     d = pd.to_datetime(df["date"])
-    n = d[(d <= pd.Timestamp(cut)) & (d > pd.Timestamp(cut) - pd.Timedelta(days=60))].value_counts().sort_index()
-    if len(n) < 5:
+    w = df[(d <= pd.Timestamp(cut)) & (d > pd.Timestamp(cut) - pd.Timedelta(days=75))]
+    w = w.assign(date=pd.to_datetime(w["date"]))
+    n = w["date"].value_counts().sort_index()
+    if len(n) < 25:
         return cut
-    usual = n.iloc[-15:].median()
-    good = n[n >= share * usual]
-    if good.empty or good.index[-1] == n.index[-1]:
-        return cut
-    log.warning("latest day %s has prices for only %d stocks (usual %d); using %s", n.index[-1].date(), int(n.iloc[-1]), int(usual), good.index[-1].date())
-    return good.index[-1].date()
+    traded = w[w["volume"].fillna(0) > 0] if "volume" in w.columns else w
+    days = n.index[(n >= 0.5 * n.median()).values]                     # without holidays that have a stray quote
+    for i in range(len(days) - 1, len(days) - 6, -1):
+        hist = traded[traded["date"].isin(days[i - 20:i])]
+        c = hist.groupby("code")["date"].nunique()
+        usual = c.index[c >= 16]
+        ok = len(set(usual) & set(w.loc[w["date"] == days[i], "code"])) / max(1, len(usual))
+        if ok >= share:
+            return cut if days[i] == n.index[-1] else days[i].date()
+        log.warning("%s has prices for only %.0f%% of the %d stocks that trade every day; using the day before", days[i].date(), ok * 100, len(usual))
+    return cut
 
 
 def real_sessions(df: pd.DataFrame, share: float = 0.5) -> pd.DataFrame:

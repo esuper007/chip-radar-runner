@@ -134,7 +134,7 @@ details{margin-top:12px} summary{cursor:pointer;color:var(--accent);font-size:14
   .cards td.pl{flex:1 1 100%;order:4}
   .cards td[data-l]::before{content:attr(data-l) " ";color:var(--muted);font-size:12.5px}
   .cards td.g .gv{margin-right:0}
-  table{font-size:13.5px}
+  table{font-size:13.5px} #modelBody th,#modelBody td{padding-left:6px;padding-right:6px}
 }
 
 /* bars */
@@ -229,6 +229,7 @@ const vu = (v, nd, unit) => v == null || isNaN(v) ? "—" : num(r0(v, nd), nd) +
 const tone = v => v == null ? "" : r0(v * 100, 1) > 0 ? "up" : r0(v * 100, 1) < 0 ? "down" : "";
 const mem = {get(k){ try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v){ try { localStorage.setItem(k, v); } catch (e) {} }};
 const mName = k => (MARKETS.find(x => x[0] === k) || [k, k])[1];
+const near = d => { const [y, m, q] = d.split("-").map(Number), old = (Date.parse(sum().asof) - Date.parse(d)) / 864e5 > 360; return (old ? String(y).slice(2) + "/" : "") + m + "/" + q; };   // 9/14, with the year only when it is more than a year ago
 const WD = "日一二三四五六";
 const day = s => { if (!s) return "—"; const [y, m, d] = s.split("-").map(Number); return `${m}/${d}（${WD[new Date(y, m - 1, d).getDay()]}）`; };
 const sum = () => S.sum[S.m], scr = () => S.scr[S.m];
@@ -242,6 +243,7 @@ const STATE = {a:"前 5%", b:"前 15%", c:"前 40%", d:"中段", e:"後 40%", f:
 const stateOf = k => k == null ? null : k > 95 ? "a" : k >= 85 ? "b" : k >= 60 ? "c" : k >= 40 ? "d" : k > 20 ? "e" : "f";
 function advice(r){                                                     // what the rule does with a stock that is already held
   const k = kOf(r);
+  if (k == null && kOf(r, 1) != null) return {cls:"wait", t:"今天沒有評分", why:`今天沒有成交，或股價還沒補齊。前一個交易日總分 ${kOf(r, 1)}`};
   if (k == null) return {cls:"wait", t:"沒有評分", why: r?.ok === false ? "成交太少或規模不夠大，不在評分範圍" : "籌碼資料不足"};
   if (k >= 85) return {cls:"go", t:"續抱", why:"總分在前 15%"};
   if (k >= 40) return {cls:"wait", t:"下次調整日賣", why:`總分掉出前 15%（目前贏過 ${k}% 的股票）`};
@@ -363,11 +365,11 @@ function renderBuy(){
     const h = held.get(c); return `<tr data-c="${esc(c)}" tabindex="0"><td class="l hidesm">${i + 1}</td><td class="l stk">${stk(r)}</td><td class="px">${price(r)}</td><td class="tot" data-l="總分">${kOf(r) ?? "—"}</td><td class="hidesm">${dtxt(diff(r, 2))}</td><td class="hidesm">${dtxt(diff(r, 3))}</td>${gateTd(r)}<td class="l nw" data-l="模型">${h ? `${+h.d.slice(5, 7)}/${+h.d.slice(8)} <span class="${tone(h.r)}">${sg(h.r)}</span>` : `<span class="muted">未持有</span>`}</td><td class="st">${starBtn(c)}</td></tr>`; }).join("")}</tbody></table>
     <p class="small" style="margin-top:10px">分數是和全市場比的百分位：總分 97 代表贏過 97% 的股票，每一關 50 分以上算過關（✓）。名單每天收盤後更新。</p>`;
   // model portfolio, open and closed positions side by side
-  const b = v.book[S.freq], ST = {keep:["go", "續抱"], next:["wait", "調整日賣"], sell:["out", "隔天賣"]};
+  const b = v.book[S.freq], ST = {keep:["go", "續抱"], next:["wait", "調整日賣"], sell:["out", "隔天賣"], none:["wait", "沒有評分"]};
   $("modelNote").textContent = `完全照規則做的帳，${S.freq === "M" ? "每月" : "每季"}調整一次，上次 ${day(b.last)}，下次 ${day(b.next)}`;
   const nm = h => `<td class="l el">${one(h)}</td>`;
-  $("modelBody").innerHTML = `<div><h3>持有中 ${b.held.length} 檔</h3><div class="scroll"><table><thead><tr><th class="l">股票</th><th>買進日</th><th>報酬</th><th>總分</th><th class="l">狀態</th></tr></thead><tbody>${b.held.map(h => `<tr data-c="${esc(h.c)}" tabindex="0">${nm(h)}<td class="nw">${esc(h.d.slice(2).replace(/-/g, "/"))}</td><td class="${tone(h.r)}">${sg(h.r)}</td><td>${h.k}</td><td class="l"><span class="pill ${ST[h.s][0]}">${ST[h.s][1]}</span></td></tr>`).join("")}</tbody></table></div></div>
-    <div><h3>最近兩個月賣出 ${b.closed.length} 檔</h3>${b.closed.length ? `<div class="scroll"><table><thead><tr><th class="l">股票</th><th>買進日</th><th>賣出日</th><th>報酬</th></tr></thead><tbody>${b.closed.map(h => `<tr data-c="${esc(h.c)}" tabindex="0">${nm(h)}<td class="nw">${esc(h.d.slice(2).replace(/-/g, "/"))}</td><td class="nw">${esc(h.x.slice(2).replace(/-/g, "/"))}</td><td class="${tone(h.r)}">${sg(h.r)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="small">沒有賣出</p>`}<p class="small" style="margin-top:8px">報酬含股息，已扣手續費、稅和滑價。</p></div>`;
+  $("modelBody").innerHTML = `<div><h3>持有中 ${b.held.length} 檔</h3><div class="scroll"><table><thead><tr><th class="l">股票</th><th>報酬</th><th>總分</th><th class="l">狀態</th><th>買進日</th></tr></thead><tbody>${b.held.map(h => `<tr data-c="${esc(h.c)}" tabindex="0">${nm(h)}<td class="${tone(h.r)}">${sg(h.r)}</td><td>${h.k ?? "—"}</td><td class="l"><span class="pill ${ST[h.s][0]}">${ST[h.s][1]}</span></td><td class="nw">${near(h.d)}</td></tr>`).join("")}</tbody></table></div></div>
+    <div><h3>最近兩個月賣出 ${b.closed.length} 檔</h3>${b.closed.length ? `<div class="scroll"><table><thead><tr><th class="l">股票</th><th>報酬</th><th>買進日</th><th>賣出日</th></tr></thead><tbody>${b.closed.map(h => `<tr data-c="${esc(h.c)}" tabindex="0">${nm(h)}<td class="${tone(h.r)}">${sg(h.r)}</td><td class="nw">${near(h.d)}</td><td class="nw">${near(h.x)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="small">沒有賣出</p>`}<p class="small" style="margin-top:8px">報酬含股息，已扣手續費、稅和滑價。</p></div>`;
   // worst totals
   const st = s.study?.v?.[verKey()]?.states?.f?.["60"]?.all;
   $("avoidNote").textContent = st ? `總分最後 20% 的股票，後來一季平均比一般股票少賺 ${num(Math.abs(st.x) * 100, 1)}%，${st.years} 年中有 ${st.years - st.pos_years} 年落後` : "總分最低的 20 檔";

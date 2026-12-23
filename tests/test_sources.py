@@ -30,3 +30,25 @@ if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):
             f(); print("ok", k)
+
+
+def test_a_day_with_part_of_the_prices_is_not_today():
+    import datetime as dt
+
+    import numpy as np
+    import pandas as pd
+
+    from pipeline.prices import covered_day
+    days = pd.bdate_range("2026-01-05", periods=40)
+    busy, quiet = [f"A{i}" for i in range(100)], [f"Q{i}" for i in range(60)]
+    px = pd.concat([pd.DataFrame({"date": d, "code": busy + quiet, "volume": np.r_[np.full(100, 5e5), np.zeros(60)]}) for d in days])
+    last = days[-1]
+    cut = last.date()
+    assert covered_day(px, cut) == cut
+    part = px[~((px["date"] == last) & px["code"].isin(busy[:20]))]                  # a fifth of the busy stocks is missing
+    assert covered_day(part, cut) == days[-2].date()
+    rare = px[~((px["date"] == last) & px["code"].isin(quiet))]                      # stocks that do not trade anyway are missing
+    assert covered_day(rare, cut) == cut
+    stray = px[(px["date"] < last) | px["code"].isin(busy[:3])]                      # a holiday with three stray quotes
+    assert covered_day(stray, cut) == days[-2].date()
+    assert covered_day(px[px["date"] < last], cut + dt.timedelta(days=1)) == cut + dt.timedelta(days=1)   # a holiday without any row
