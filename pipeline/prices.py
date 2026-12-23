@@ -97,6 +97,8 @@ def update(store: Store, symbols: dict[str, str], years_back: int = 12, last_day
         store.append("price", done(download(new, start_full, splits=sp)))
     if old:
         recent = done(download(old, today - dt.timedelta(days=10), splits=sp))
+        if last_day is not None and not recent.empty:
+            recent = pd.concat([recent, last_closes(old, recent, last_day)], ignore_index=True)
         store.append("price", recent)
         # Dividends/splits change the whole adjusted history: rescale stored prices
         # when the overlapping day moved (cheap fix, avoids full re-download).
@@ -104,6 +106,75 @@ def update(store: Store, symbols: dict[str, str], years_back: int = 12, last_day
             _rescale(store, have, recent)
     if sp:
         _save_splits(store, sp)
+
+
+def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date, workers: int = 8,
+                budget: float = 900) -> pd.DataFrame:
+    """Closes of the last session that Yahoo's daily bars do not have yet.
+
+    From local midnight until the next open Yahoo often returns the last bar without a close (volume only), so a job
+    that starts late would see almost no stock on the latest day. The quote that comes with each chart answer
+    (regularMarketPrice and its time) is that session's official close; it is used until the daily bar is complete."""
+    cols = ["date", "code", "adj_close", "close", "volume"]
+    d = pd.to_datetime(recent["date"])
+    day = pd.Timestamp(last_day)
+    if last_day.weekday() >= 5:
+        return pd.DataFrame(columns=cols)
+    before = d[d < day]
+    if before.empty:
+        return pd.DataFrame(columns=cols)
+    prev = set(recent.loc[d == before.max(), "code"])
+    todo = [c for c in symbols if c in prev and c not in set(recent.loc[d == day, "code"])]
+    if len(todo) < 0.1 * max(1, len(prev)):               # a normal day: a few stocks simply did not trade
+        return pd.DataFrame(columns=cols)
+    import yfinance as yf
+    from concurrent.futures import ThreadPoolExecutor
+    t0 = time.time()
+
+    def quote(c):
+        if time.time() - t0 > budget:
+            return None
+        try:
+            tk = yf.Ticker(symbols[c])
+            tk.history(period="1d", auto_adjust=False)
+            m = tk.history_metadata or {}
+            px, tm = m.get("regularMarketPrice"), m.get("regularMarketTime")
+            if not px or tm is None:
+                return None
+            ts = pd.Timestamp(tm, unit="s") if isinstance(tm, (int, float)) else pd.Timestamp(tm)
+            if ts.tzinfo is None:
+                ts = ts + pd.Timedelta(seconds=int(m.get("gmtoffset") or 0))
+            else:
+                ts = ts.tz_convert(m.get("exchangeTimezoneName") or "UTC").tz_localize(None)
+            if ts.normalize() != day:
+                return None
+            return day, c, float(px), float(px), float(m.get("regularMarketVolume") or np.nan)
+        except Exception:
+            return None
+    probe = [quote(c) for c in todo[::max(1, len(todo) // 25)][:25]]
+    if sum(x is not None for x in probe) < 5:             # a holiday: nobody has a quote stamped with that day
+        log.info("last session %s: no quotes for that day (holiday?), %d codes without a bar", last_day, len(todo))
+        return pd.DataFrame(columns=cols)
+    with ThreadPoolExecutor(workers) as ex:
+        rows = [x for x in ex.map(quote, todo) if x is not None]
+    log.info("last session %s: daily bars missing for %d of %d codes, %d closes taken from the quote", last_day,
+             len(todo), len(prev), len(rows))
+    return pd.DataFrame(rows, columns=cols)
+
+
+def covered_day(df: pd.DataFrame, cut: dt.date, share: float = 0.6) -> dt.date:
+    """The last day (<= cut) with prices for at least `share` of the usual number of stocks. A day with only a
+    handful of prices must not become the page's "today": every list would be built from those few stocks."""
+    d = pd.to_datetime(df["date"])
+    n = d[(d <= pd.Timestamp(cut)) & (d > pd.Timestamp(cut) - pd.Timedelta(days=60))].value_counts().sort_index()
+    if len(n) < 5:
+        return cut
+    usual = n.iloc[-15:].median()
+    good = n[n >= share * usual]
+    if good.empty or good.index[-1] == n.index[-1]:
+        return cut
+    log.warning("latest day %s has prices for only %d stocks (usual %d); using %s", n.index[-1].date(), int(n.iloc[-1]), int(usual), good.index[-1].date())
+    return good.index[-1].date()
 
 
 def _save_splits(store: Store, rows: list) -> None:
