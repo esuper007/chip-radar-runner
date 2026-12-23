@@ -34,7 +34,8 @@ LIMIT_UP = {"tw": 0.095, "cn": 0.095}          # a close this far up is usually 
 # smallest average daily traded value (local currency) for a stock to be on the list
 MIN_VALUE = {"tw": 30e6, "us": 10e6, "cn": 100e6, "hk": 20e6, "jp": 200e6}
 TRADING_DAYS = 252
-MIN_AGE = 120                                   # trading days of history before a stock can be picked
+MIN_AGE = 250                                   # trading days of history before a stock is ranked: a one-year high needs a year, and
+                                                # right after a listing every holder count changes for reasons that say nothing
 
 
 # ---------------------------------------------------------------- helpers

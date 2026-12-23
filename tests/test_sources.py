@@ -84,3 +84,21 @@ def test_13f_counts_from_the_day_we_had_it():
     assert np.isnan(x[pd.Timestamp("2026-08-14")]) and np.isclose(x[pd.Timestamp("2026-08-17")], 10)      # 48 days after 30 June
     changed = x.index[x.notna()]
     assert np.isclose(x[pd.Timestamp("2026-11-18")], 10) and np.isclose(x[pd.Timestamp("2026-12-07")], 10) and len(changed)
+
+
+def test_13f_change_is_unknown_for_a_new_listing_or_rename():
+    import numpy as np
+    import pandas as pd
+    from pipeline.markets.us import f13_factors
+    cal = pd.bdate_range("2026-06-01", "2026-12-31")
+    q = [pd.Timestamp("2026-03-31"), pd.Timestamp("2026-06-30")]
+    held = {"OLD": (400, 500), "NEW": (0, 300), "RENAMED": (300, 20), "SMALL": (5, 25)}
+    f = pd.DataFrame([dict(date=q[i], cusip=f"{k:09d}", n_mgr=v[i], n_act=v[i] / 10, n_top=0, w_act=v[i] / 1000, n_all=1000, n_act_all=100)
+                      for k, v in enumerate(held.values(), 1) for i in (0, 1) if v[i]])
+    ftd = pd.DataFrame({"date": cal[:4], "cusip": [f"{k:09d}" for k in range(1, 5)], "code": list(held)})
+    x = f13_factors(f, ftd, cal, pd.Index([*held, "NOBODY"]))
+    day = pd.Timestamp("2026-09-01")
+    b = x["f13_breadth_chg"].loc[day]
+    assert np.isclose(b["OLD"], 10) and np.isclose(b["SMALL"], 2)
+    assert b[["NEW", "RENAMED", "NOBODY"]].isna().all() and x["f13_w_chg"].loc[day, ["NEW", "RENAMED", "NOBODY"]].isna().all()
+    assert x["f13_act_share"].loc[day, "NEW"] > 0 and np.isnan(x["f13_act_share"].loc[day, "NOBODY"])
