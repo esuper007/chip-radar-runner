@@ -9,6 +9,8 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap">
 <style>
+/* the page draws its own safe areas, so the frame's padding on :root goes */
+:root{padding:0}
 /* Investment-bank research note: navy masthead band, white exhibit panels with a navy top rule, ruled tables with
    tabular figures; gold marks only the active choice. Blue = the rule, ochre = the fund, grey = the average stock. */
 :root{
@@ -64,7 +66,7 @@ h2,h3,p{margin:0}
 #msg{padding-block:8px 0;font-size:13.5px;color:var(--muted)} #msg:empty{display:none}
 
 /* panels */
-main{display:grid;gap:18px;padding-block:18px 48px}
+main{display:grid;gap:18px;padding-block:18px calc(48px + env(safe-area-inset-bottom,0px))}
 .panel{background:var(--surface);border:1px solid var(--line);border-top:3px solid var(--rule);padding:16px 18px;min-width:0}
 .head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 16px;padding-bottom:9px;margin-bottom:12px;border-bottom:1px solid var(--line)}
 .head h2{font-size:17px;font-weight:700}
@@ -215,7 +217,7 @@ details{margin-top:12px} summary{cursor:pointer;color:var(--accent);font-size:14
 <script>
 {
 const MARKETS = [["tw","台股"],["us","美股"],["cn","陸股"],["hk","港股"],["jp","日股"]];
-const TRIGGER = "trig_01SnDHGdxti2geoHgdwzu1Uf";                    // scheduled task that copies new results into this page
+const TRIGGER = "trig_01HjnWVhgCQEcR44RwMPsswG";                    // scheduled task that refreshes the data, updates this page and sends the reminder
 const S = {m:"tw", sum:{}, scr:{}, ser:{}, ver:{}, freq:"M", sample:null, mcp:null, sort:null, page:0};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -439,7 +441,7 @@ async function openStock(c){
   ${st ? `<section><h3>${i >= 0 ? "過去進買進名單的股票" : `過去總分同樣在「${STATE[stateOf(k)]}」的股票`}，後來怎麼樣</h3><div class="scroll"><table><thead><tr><th class="l">之後</th><th>和平均股票比</th><th>贏的比例</th><th>同方向的年數</th><th>2021 年後</th></tr></thead><tbody>${["20", "60", "120"].map(h => { const x = st[h]?.all, o = st[h]?.oos; return x ? `<tr><td class="l">${HN[h]}</td><td class="${tone(x.x)}">${sg(x.x)}</td><td>${pc(x.beat, 0)}</td><td>${x.x >= 0 ? x.pos_years : x.years - x.pos_years}／${x.years}</td><td class="${tone(o?.x)}">${sg(o?.x)}</td></tr>` : ""; }).join("")}</tbody></table></div><p class="small" style="margin-top:6px">${(st["60"]?.all?.x ?? 0) > 0 ? "這是很多檔的平均，單一檔贏的機會大約一半，平均會贏是因為少數大漲的股票。所以要分散持有，不要只押一兩檔。" : "這是很多檔的平均，單一檔仍然可能上漲，但這一組長期比平均股票差。"}</p></section>` : ""}` : ""}
   <section><h3>近半年股價${v ? "與總分" : ""}</h3><div id="cPx"></div>${v ? `<div id="cK" style="margin-top:6px"></div>` : ""}</section>
   <section><h3>籌碼走勢</h3><div class="multi" id="cChips"><p class="small">載入中…</p></div></section>
-  ${fl.length ? `<section><h3>${v ? "其他籌碼數據（只供參考，不列入評分）" : "籌碼數據"}</h3><table><thead><tr><th class="l">項目</th><th>數值</th><th>全市場百分位</th></tr></thead><tbody>${fl.map(f => `<tr><td class="l">${esc(f.label)}</td><td>${vu(r.f[f.k], f.nd, f.unit)}</td><td>${r.p[f.k] ?? "—"}</td></tr>`).join("")}</tbody></table>${v ? `<p class="small" style="margin-top:6px">這些項目單獨或加進規則後沒有讓成績變好，檢驗結果在成績與依據。</p>` : ""}</section>` : ""}
+  ${fl.length ? `<section><h3>${v ? "其他籌碼數據（只供參考，不列入評分）" : "籌碼數據"}</h3><table><thead><tr><th class="l">項目</th><th>數值</th><th>全市場百分位</th></tr></thead><tbody>${fl.map(f => `<tr><td class="l">${esc(f.label)}</td><td>${vu(r.f[f.k], f.nd, f.unit)}</td><td>${r.p[f.k] ?? "—"}</td></tr>`).join("")}</tbody></table>${v ? `<p class="small" style="margin-top:6px">這些項目不影響總分：有的單獨看沒有效果，有的加進規則後沒有更好${S.m === "tw" ? "，集保的大戶和散戶持股則是歷史太短、還不能檢驗" : ""}。每一項的檢驗結果在成績與依據。</p>` : ""}</section>` : ""}
   <section><h3>請 Claude 解讀</h3><p class="ai muted" id="aiOut">按下按鈕，Claude 會用上面的數字寫一段解讀。</p><p style="margin-top:8px"><button class="btn primary" id="aiBtn">產生解讀</button></p></section>`;
   $("drawer").hidden = false; document.body.style.overflow = "hidden"; $("sheet").scrollTop = 0; $("dX").focus(); $("dX").onclick = closeStock; $("aiBtn").onclick = () => explain(r);
   let x; try { x = await series(c); } catch (e) { x = null; }
@@ -549,7 +551,7 @@ async function connect(){
 
 // ---------- refresh buttons ----------
 const JOB = {sync: ["同步最新結果", "約 5 到 10 分鐘", ["把已經算好的最新結果搬進這個頁面，不重新抓資料。", "每天早上和晚上本來就會自動同步，等不及時才需要按。"]],
-  full: ["重新抓取資料", "約 40 到 60 分鐘", ["五個市場重新抓籌碼和股價、重算名單，完成後自動同步。", "平常不需要按，每個市場收盤後會自動更新。官方還沒公布前按，結果會和前一天一樣。"]]};
+  full: ["重新抓取資料", "約 20 到 40 分鐘", ["五個市場重新抓籌碼和股價、重算名單，完成後自動同步。", "平常不需要按，每個市場收盤後會自動更新。官方還沒公布前按，結果會和前一天一樣。"]]};
 let job = null;
 function ask(k){ job = k; const [t, m, l] = JOB[k]; $("dlgT").textContent = t; $("dlgB").innerHTML = `<p>需要${m}。</p><ul class="plain">${l.map(x => `<li>${x}</li>`).join("")}</ul>`; $("dlg").hidden = false; $("dlgNo").focus(); }
 $("btnSync").onclick = () => ask("sync"); $("btnFull").onclick = () => ask("full"); $("dlgNo").onclick = () => { $("dlg").hidden = true; };
@@ -557,7 +559,7 @@ $("dlg").onclick = e => { if (e.target === $("dlg")) $("dlg").hidden = true; };
 $("dlgOk").onclick = async () => {
   $("dlg").hidden = true; const say = t => { $("msg").textContent = t; }; if (!S.mcp){ say("這個檢視不能觸發更新，請在 claude.ai 開啟這個頁面。"); return; }
   say("已送出…");
-  try { await S.mcp.callTool("Claude Code Remote", "fire_trigger", {trigger_id: TRIGGER, ...(job === "full" ? {text: "full refresh"} : {})}); say(job === "full" ? "已開始重新抓取，約一小時後重新整理頁面。" : "已開始同步，約 10 分鐘後重新整理頁面。"); }
+  try { await S.mcp.callTool("Claude Code Remote", "fire_trigger", {trigger_id: TRIGGER, ...(job === "full" ? {text: "full refresh"} : {})}); say(job === "full" ? "已開始重新抓取，約 40 分鐘後重新整理頁面。" : "已開始同步，約 10 分鐘後重新整理頁面。"); }
   catch (e){ const c = e?.code; say(c === "server_not_connected" ? "請先在 claude.ai 的連接器設定連接 Claude Code Remote。" : c === "needs_reauth" ? "Claude Code Remote 需要重新登入，請到 claude.ai 的連接器設定處理。" : c === "not_in_manifest" || c === "approval_required" ? "需要你允許這個頁面觸發更新，再按一次並選擇允許。" : "觸發失敗：" + (e?.message || c)); }
 };
 
