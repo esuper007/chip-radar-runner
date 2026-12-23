@@ -78,15 +78,16 @@ r = next(r for r in rows if r['c'] == '2330'); ver = next(iter(s['v']))
   ```bash
   gh api -X POST repos/esuper007/chip-radar-runner/actions/workflows/market-daily.yml/dispatches -f ref=main -f 'inputs[market]=tw'
   ```
-  五個市場一起：`all-markets.yml`。重算成績與依據：`weekly-study.yml`（`inputs[market]=all`）。回補歷史：`backfill.yml`（`market`、`start`）。
+  輸入一律寫成 `-f 'inputs[名稱]=值'`，各市場有自己的執行佇列。五個市場一起：`all-markets.yml`。重算成績與依據：`weekly-study.yml`（`inputs[market]=all`）。回補歷史：`backfill.yml`（`market`、`start`）。
 - 把 `dist` 搬進儀表板：runner repo 的 `scripts/sync.py`，用法寫在檔案開頭。
-- 失敗時先看 `dist/_logs/<市場>.log`。權杖 `DATA_TOKEN` 失效時每個工作都會在存取資料時失敗，要請使用者更新 Secret。
+- 失敗時先看 `dist/_logs/<市場>.log`。權杖 `DATA_TOKEN`（只能讀寫私有 repo 的內容）失效時，每個工作都會在存取資料時失敗，要請使用者更新 Secret。`SEC_CONTACT` 是 SEC 要求的聯絡 email，只能放在 Secret。
+- 期交所會限制抓取頻率，台股每天只補 6 個月的缺漏，不要加快。
 
 ## 7. 修改規則
 
 - 關卡、門檻、換股規則在 `pipeline/gates.py`，證據在 `pipeline/study.py`，各市場的數據在 `pipeline/markets/<市場>.py`。
 - 任何新關卡都要先證明：扣成本後有幫助、拿掉會變差、只用過去資料時也會被挑中。沒有明顯變好就不加。
-- 只用當時已公布的資料。改完跑 `python3 -m pytest tests` 再推到 main。
+- 只用當時已公布的資料：台股月營收從次月 11 日、美股 13F 從季底後 48 天、FINRA 空單從結算日後 8 個營業日、交割失敗依公布日、陸股股東戶數依公告日。訓練或挑選用的期間要在測試期間開始前結束。改完跑 `python3 -m pytest tests` 再推到 main。
 - 公開 repo 的程式和紀錄只能出現欄位名稱與筆數，不印資料數值、email 或權杖。
 
 ## 8. 手冊同步
