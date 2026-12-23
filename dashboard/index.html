@@ -336,7 +336,7 @@ function renderNow(){
   const s = sum(), v = V(), el = $("nowBody");
   if (!v){ el.innerHTML = `<p class="say">${esc(mName(S.m))}只列籌碼數據，不給買賣結論</p><p class="txt" style="margin-top:8px">這個市場免費的籌碼資料歷史太短，或驗證沒有通過，所以沒有可以照著做的規則。你可以查單檔股票，或在籌碼排行裡排序比較。</p>`; return; }
   const b = v.book[S.freq], p = v.perf[S.freq], R = s.rule, sell = b.held.filter(h => h.s === "sell"), next = b.held.filter(h => h.s === "next"), f = p.full || {}, bn = R.bench.name;
-  const lr = b.live, w = s.study?.walk, move = sell.length || b.buys.length;
+  const lr = b.live, w = s.study?.walk, move = sell.length || b.buys.length, few = s.study?.v?.[verKey()]?.size?.["10"]?.[S.freq]?.full;
   const seg = (id, items, on) => `<span class="seg" id="${id}">${items.map(([k, t]) => `<button data-k="${k}" aria-pressed="${k === on}">${esc(t)}</button>`).join("")}</span>`;
   const mine = WL.items.filter(x => x.m === S.m).map(x => rowOf(x.c)).filter(r => r && kOf(r) != null), out = mine.filter(r => kOf(r) < 100 - R.exit), wait = mine.filter(r => kOf(r) >= 100 - R.exit && kOf(r) < 100 - R.keep);
   const line = (t, x) => `<div><b>${t}</b><span class="t">${x}</span></div>`;
@@ -344,11 +344,11 @@ function renderNow(){
   <div class="today"><div><p class="say">${move ? `下一個交易日收盤：賣 ${sell.length} 檔、買 ${b.buys.length} 檔` : b.today ? "今天是調整日，持股不用換" : "今天不用動"}</p>
     <div class="orders">${sell.length ? line("要賣", sell.map(tick).join("")) : ""}${b.buys.length ? line("要買", b.buys.map(tick).join("")) : ""}
       ${line("照規則持有的人", `模型持有 ${b.held.length} 檔，下次調整日 ${day(b.next)}${next.length && !b.today ? `，目前有 ${next.length} 檔到時會賣：${next.map(tick).join("")}` : ""}`)}
-      ${line("今天才要開始", `從買進名單第一名往下買，每檔放 ${num(100 / R.n, 0)}% 資金，買滿 ${R.n} 檔`)}
+      ${line("今天才要開始", `從買進名單第一名往下買，每檔放 ${num(100 / R.n, 0)}% 資金，買滿 ${R.n} 檔${few?.ann != null ? `。資金不夠就買前 10 檔、每檔 10%，回測年化 ${pc(few.ann)}、最大回檔 ${pc(few.mdd)}` : ""}`)}
       ${out.length ? line("我的股票該換掉", out.map(tick).join("")) : ""}${wait.length ? line("我的股票調整日賣", wait.map(tick).join("")) : ""}</div></div>
   <div class="kpi"><div><span>扣成本年化報酬</span><strong>${pc(f.ann)}</strong><span>${esc(bn)} ${pc(f.ann_b)}</span></div>
     <div><span>最大回檔</span><strong>${pc(f.mdd)}</strong><span>${esc(bn)} ${pc(f.mdd_b)}</span></div>
-    ${w?.sharpe && w?.ann ? `<div><span>保守估計的年化</span><strong class="nw">${num(Math.min(w.sharpe.ann, w.ann.ann) * 100, 0)}–${pc(Math.max(w.sharpe.ann, w.ann.ann), 0)}</strong><span>只用當時資料挑規則，${esc(w.from.slice(0, 4))} 年起。${esc(bn)} ${pc(w.sharpe.ann_b)}</span></div>` : `<div><span>2021 年以後的年化</span><strong>${pc(p.oos?.ann)}</strong><span>${esc(bn)} ${pc(p.oos?.ann_b)}</span></div>`}
+    ${w?.sharpe && w?.ann ? `<div><span>保守估計的年化</span><strong class="nw">${span(w)}</strong><span>只用當時資料挑規則，${esc(w.from.slice(0, 4))} 年起。${esc(bn)} ${pc(w.sharpe.ann_b)}</span></div>` : `<div><span>2021 年以後的年化</span><strong>${pc(p.oos?.ann)}</strong><span>${esc(bn)} ${pc(p.oos?.ann_b)}</span></div>`}
     <div><span>上線後模型持股</span><strong>${lr ? sg(lr.r) : "累積中"}</strong><span>${lr ? `${esc(bn)} ${sg(lr.b)}，${esc(lr.from)} 起 ${lr.days} 個交易日` : `${esc(s.live?.since || "今天")} 起記錄`}</span></div></div></div>
   <p class="small" style="margin-top:14px">年化和回檔是 ${esc((f.from || "").slice(0, 7))} 至 ${esc((f.to || "").slice(0, 7))} 的回測，用隔天收盤價買賣，已扣手續費、稅和滑價。${Math.abs(f.t_b ?? 0) < 2 ? `對${esc(bn)}的領先還不能排除運氣，` : ""}實際照做通常會比回測差，原因寫在<a href="#proof">成績與依據</a>。</p>`;
   $("segV").onclick = e => { const k = e.target.closest("button")?.dataset.k; if (k){ S.ver[S.m] = k; savePrefs(); renderAll(); } };
@@ -474,6 +474,7 @@ async function explain(r){
 }
 
 // ---------- results and evidence ----------
+const span = w => { const a = Math.min(w.sharpe.ann, w.ann.ann), b = Math.max(w.sharpe.ann, w.ann.ann); return num(a * 100, 0) === num(b * 100, 0) ? pc(b) : `${num(a * 100, 0)}–${pc(b, 0)}`; };      // gates re-chosen every January from past data only
 const UNI = {tw:"上市滿一年、日均成交 3,000 萬元以上", us:"上市滿一年、市值前 1,000 大、日均成交 1,000 萬美元以上", cn:"上市滿一年、日均成交 1 億元以上"};
 function renderProof(){
   const s = sum(), v = V(); if (!v) return; const R = s.rule, p = v.perf[S.freq], f = p.full || {}, bn = R.bench.name, st = s.study || {}, sv = st.v?.[verKey()] || {}, w = st.walk, me = v.name + (S.freq === "M" ? "（每月）" : "（每季）");
@@ -482,13 +483,14 @@ function renderProof(){
   const ys = (p.years || []).filter(y => y.b != null), lag = ys.filter(y => y.p < y.b).length, t = p.trades || {}, cap = R.cap ? `，同產業最多 ${Math.ceil(R.cap / 100 * R.n)} 檔` : "", D = sv.drop, base = p.full;
   const swap = D ? v.gates.map(g => [g, D[g]?.[S.freq]?.full]).filter(([, x]) => x && x.ann > base.ann + .01 && x.mdd < base.mdd - .05).map(([g, x]) => `「${s.gates[g].name}」讓年化少 ${num((x.ann - base.ann) * 100, 1)}%，換到最大回檔從 ${num(-x.mdd * 100, 0)}% 縮小到 ${num(-base.mdd * 100, 0)}%。`).join("") : "";
   const drow = (n, x, c) => `<tr${c ? ` class="me"` : ""}><td class="l">${n}</td><td>${pc(x.full.ann)}</td><td>${c ? "—" : sg(x.full.ann - base.ann)}</td><td>${pc(x.full.mdd)}</td><td>${num(x.full.sharpe, 2)}</td><td>${pc(x.oos?.ann)}</td></tr>`;
+  const now = [...(Object.values(s.v)[0]?.gates || [])].sort().join(), fixed = w?.sharpe?.picks && [...Object.values(w.sharpe.picks), ...Object.values(w.ann.picks)].every(x => [...x].sort().join() === now);
   let picks = "";
   if (w?.sharpe?.picks && w.names){ const all = [...Object.values(w.sharpe.picks), ...Object.values(w.ann.picks)], c = Object.keys(w.names).map(k => [w.names[k], all.filter(x => x.includes(k)).length / all.length]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]); picks = `被挑中的比例：${c.map(([n, q]) => `${n} ${pc(q, 0)}`).join("、")}。`; }
   let h = `<div class="legend"><span style="--k:var(--s1)">${esc(me)}</span><span style="--k:var(--s2)">${esc(bn)}</span><span style="--k:var(--s0)">平均股票</span></div><div id="cEq"></div>
   <p class="small">一開始投入 1 元，扣成本後變成多少，縱軸每一格是兩倍。平均股票是所有符合成交條件的股票，每檔放一樣多。</p>
   <div class="scroll" style="margin-top:12px"><table><thead><tr><th class="l">期間</th><th>規則年化</th><th>${esc(bn)}</th><th>平均股票</th><th>規則最大回檔</th><th>${esc(bn)}</th><th>規則夏普值</th><th>${esc(bn)}</th></tr></thead><tbody>${row("全部", p.full)}${row("2021 年以前", p.is)}${row("2021 年以後", p.oos)}</tbody></table></div>
   <p class="small" style="margin-top:8px">夏普值是每承擔一分波動換到多少報酬，愈高愈好。${t.n ? `平均抱 ${num(t.hold, 0)} 個交易日，${pc(t.win, 0)} 的交易賺錢，賺的平均 ${sg(t.avg_win)}、賠的平均 ${sg(t.avg_loss)}。` : ""}交易成本每年約 ${pc(p.cost)}（買進 ${num(R.cost[0] * 100, 2)}%、賣出 ${num(R.cost[1] * 100, 2)}%，成交小的股票再加滑價）。</p>
-  <div class="two" style="margin-top:22px"><div class="stackp"><h3>實際可以期待多少</h3>${w ? `<p class="txt">關卡是看過全部歷史才決定的，所以上面的成績偏樂觀。如果每年一月只用當時以前的資料，從 ${w.sets} 種組合重新挑關卡，${esc(w.from.slice(0, 4))} 年以來年化是 <b>${pc(Math.min(w.sharpe.ann, w.ann.ann))}</b> 到 <b>${pc(Math.max(w.sharpe.ann, w.ann.ann))}</b>，同期${esc(bn)} ${pc(w.sharpe.ann_b)}、現在的規則 ${pc(w.rule.ann)}。前面這個範圍比較接近真的照做會得到的結果。${picks}</p>` : ""}
+  <div class="two" style="margin-top:22px"><div class="stackp"><h3>實際可以期待多少</h3>${w ? `<p class="txt">關卡是看過全部歷史才決定的，所以上面的成績偏樂觀。如果每年一月只用當時以前的資料，從 ${w.sets} 種組合重新挑關卡，${esc(w.from.slice(0, 4))} 年以來${fixed ? `每次選到的都是現在這幾關，年化 <b>${pc(w.sharpe.ann)}</b>、最大回檔 ${pc(w.sharpe.mdd)}，同期${esc(bn)} ${pc(w.sharpe.ann_b)}、${pc(w.sharpe.mdd_b)}。` : `：挑夏普值最高的，年化 <b>${pc(w.sharpe.ann)}</b>、最大回檔 ${pc(w.sharpe.mdd)}；挑報酬最高的，年化 <b>${pc(w.ann.ann)}</b>、最大回檔 ${pc(w.ann.mdd)}。同期${esc(bn)} ${pc(w.sharpe.ann_b)}、${pc(w.sharpe.mdd_b)}，現在的規則 ${pc(w.rule.ann)}、${pc(w.rule.mdd)}。前兩個結果比較接近真的照做會得到的成績。${picks}`}</p>` : ""}
     <ul class="plain"><li>${Math.abs(f.t_b ?? 0) >= 2 ? `對${esc(bn)}的領先在統計上算明顯（t 值 ${num(f.t_b, 1)}，2 以上算明顯）。` : `對${esc(bn)}的領先還不能排除運氣（t 值 ${num(f.t_b, 1)}，2 以上才算明顯），對平均股票的領先 t 值是 ${num(f.t_ew, 1)}。`}</li><li>${ys.length} 年中有 ${lag} 年輸給${esc(bn)}，要能忍受連續落後。</li><li>曾經從高點回檔 ${pc(Math.abs(f.mdd ?? 0), 0)}，下次可能更深。</li>${S.m === "us" ? `<li>免費來源沒有大部分已下市美股的股價，倒掉或被併購的公司不在回測裡，成績偏樂觀。只從市值前 1,000 大選股，是為了把這個影響降低。</li>` : ""}</ul></div>
     <div><h3>逐年報酬</h3><div class="legend"><span class="box" style="--k:var(--s1)">規則</span><span class="box" style="--k:var(--s2)">${esc(bn)}</span></div><div id="cYr"></div><details><summary>看數字</summary><table><thead><tr><th class="l">年</th><th>規則</th><th>${esc(bn)}</th><th>平均股票</th></tr></thead><tbody>${(p.years || []).map(y => `<tr><td class="l">${y.y}</td><td class="${tone(y.p)}">${sg(y.p)}</td><td>${sg(y.b)}</td><td>${sg(y.e)}</td></tr>`).join("")}</tbody></table></details></div></div>
   <h3>規則怎麼運作</h3><ul class="plain"><li>只看${UNI[S.m]}的股票。每一關和全市場比，換成 0 到 99 分。</li><li>每一關都 ${R.pass} 分以上才能買。過關的股票取總分（各關平均後再和全市場比）最高的 ${R.n} 檔，每檔 ${num(100 / R.n, 0)}% 資金${cap}。</li><li>調整日是每月 ${R.anchor} 日起的第一個交易日，選每季的話每三個月一次。總分還在前 ${R.keep}% 的留下，其他賣掉，再從名單補滿。</li><li>其他日子每天檢查，總分輸給 ${R.exit}% 的股票就提前換掉。</li><li>收盤後決定，隔天收盤價買賣。停牌、漲停買不到或跌停賣不掉的，都當作沒成交。</li></ul>`;
