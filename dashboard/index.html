@@ -244,7 +244,7 @@ const stateOf = k => k == null ? null : k > 95 ? "a" : k >= 85 ? "b" : k >= 60 ?
 function advice(r){                                                     // what the rule does with a stock that is already held
   const k = kOf(r);
   if (k == null && kOf(r, 1) != null) return {cls:"wait", t:"今天沒有評分", why:`今天沒有成交，或股價還沒補齊。前一個交易日總分 ${kOf(r, 1)}`};
-  if (k == null) return {cls:"wait", t:"沒有評分", why: r?.ok === false ? "成交太少或規模不夠大，不在評分範圍" : "籌碼資料不足"};
+  if (k == null) return {cls:"wait", t:"沒有評分", why: r?.ok === false ? "上市不到一年、成交太少或規模不夠大，不在評分範圍" : "籌碼資料不足"};
   if (k >= 85) return {cls:"go", t:"續抱", why:"總分在前 15%"};
   if (k >= 40) return {cls:"wait", t:"下次調整日賣", why:`總分掉出前 15%（目前贏過 ${k}% 的股票）`};
   return {cls:"out", t:"換掉", why:`總分輸給 ${100 - k}% 的股票`};
@@ -474,7 +474,7 @@ async function explain(r){
 }
 
 // ---------- results and evidence ----------
-const UNI = {tw:"日均成交 3,000 萬元以上", us:"市值前 1,000 大、日均成交 1,000 萬美元以上", cn:"日均成交 1 億元以上"};
+const UNI = {tw:"上市滿一年、日均成交 3,000 萬元以上", us:"上市滿一年、市值前 1,000 大、日均成交 1,000 萬美元以上", cn:"上市滿一年、日均成交 1 億元以上"};
 function renderProof(){
   const s = sum(), v = V(); if (!v) return; const R = s.rule, p = v.perf[S.freq], f = p.full || {}, bn = R.bench.name, st = s.study || {}, sv = st.v?.[verKey()] || {}, w = st.walk, me = v.name + (S.freq === "M" ? "（每月）" : "（每季）");
   $("proofNote").textContent = `${me}，對照${bn}（含息）`;
