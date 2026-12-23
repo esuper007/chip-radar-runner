@@ -30,7 +30,7 @@
   --s1:#4a8ad4; --s2:#c08a2e; --s0:#6d7889;
   --up:#ff7676; --down:#3fc98a; --warn:#f0a43a; --warn-soft:#2d2415; color-scheme:dark}
 *{box-sizing:border-box}
-html{scroll-padding-top:112px}
+html{scroll-padding-top:calc(56px + env(safe-area-inset-top,0px))}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 var(--f-body);--up-c:var(--up);--down-c:var(--down);overflow-x:clip}
 body.usconv{--up-c:var(--down);--down-c:var(--up)}
 .wrap{max-width:1240px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
@@ -44,19 +44,21 @@ a{color:var(--accent)}
 h2,h3,p{margin:0}
 
 /* masthead */
-.mast{position:sticky;top:0;z-index:8;background:var(--navy);color:var(--navy-ink);padding-top:env(safe-area-inset-top,0px);border-bottom:2px solid var(--gold)}
-.mast .row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;padding-block:10px 6px}
+.mast,.bar{background:var(--navy);color:var(--navy-ink)}
+.mast{padding-top:env(safe-area-inset-top,0px)}
+.bar{position:sticky;top:0;z-index:8;padding-top:env(safe-area-inset-top,0px);margin-top:calc(-1*env(safe-area-inset-top,0px));border-bottom:2px solid var(--gold)}
+.mast .row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;padding-block:10px 4px}
 .mast h1{font:700 21px/1.2 var(--f-display);margin:0;letter-spacing:.04em}
 .tabs{display:flex;flex-wrap:wrap}
 .tabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--navy-soft);padding:8px 12px;min-height:40px}
 .tabs button[aria-selected=true]{color:var(--navy-ink);border-bottom-color:var(--gold);font-weight:600}
 .mast .side{margin-left:auto;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:var(--navy-soft)}
 .mast .btn{background:none;border-color:var(--navy-soft);color:var(--navy-ink)}
-.toc{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;padding-bottom:4px}
+.toc{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;padding-block:3px;margin-left:-10px}
 .toc::-webkit-scrollbar{display:none}
-.toc a{flex:none;color:var(--navy-soft);text-decoration:none;font-size:13.5px;padding:5px 10px}
+.toc a{flex:none;color:var(--navy-soft);text-decoration:none;font-size:13.5px;padding:7px 10px}
 .toc a:hover{color:var(--navy-ink)}
-.btn{border:1px solid var(--line);background:var(--surface);border-radius:2px;padding:6px 12px;font-size:13.5px;min-height:34px}
+.btn{white-space:nowrap;border:1px solid var(--line);background:var(--surface);border-radius:2px;padding:6px 12px;font-size:13.5px;min-height:34px}
 .btn.primary{background:var(--navy);border-color:var(--navy);color:var(--navy-ink)}
 .btn:disabled{opacity:.55;cursor:default}
 #msg{padding-block:8px 0;font-size:13.5px;color:var(--muted)} #msg:empty{display:none}
@@ -115,6 +117,7 @@ tr.me td{background:var(--accent-soft);font-weight:600}
 .lights{display:flex;gap:4px 6px;flex-wrap:wrap}
 .gl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:8px 22px;margin:0 0 14px;font-size:13.5px}
 .gl dt{font-weight:600} .gl dd{margin:0;color:var(--muted);line-height:1.5}
+@media(max-width:520px){.gl{gap:4px}.gl>div{display:grid;grid-template-columns:5.4em minmax(0,1fr);gap:8px}}
 .mini{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:0 26px}
 .mini button{display:flex;justify-content:space-between;gap:10px;align-items:baseline;border:0;border-bottom:1px solid var(--line);background:none;padding:8px 4px;text-align:left;min-height:42px;font-size:14px}
 .mini button:hover{background:var(--accent-soft)}
@@ -125,7 +128,8 @@ tr.me td{background:var(--accent-soft);font-weight:600}
 details{margin-top:12px} summary{cursor:pointer;color:var(--accent);font-size:14px;padding:4px 0}
 @media(max-width:720px){
   .cards thead{display:none}.cards tr{display:flex;flex-wrap:wrap;gap:5px 12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
-  .cards td{border:0;padding:0;text-align:left}.cards td.stk{flex:1 1 46%}.cards td.r{margin-left:auto;text-align:right}.cards td.wide{flex:1 1 100%}.cards td.hidesm{display:none}
+  .cards td{border:0;padding:0;text-align:left;order:5}.cards td.stk{flex:1 1 34%;order:1}.cards td.px{order:2;text-align:right}.cards td.st{order:3}.cards td.tot{order:4}.cards td.g{order:6}.cards td.wide{flex:1 1 100%;order:7}.cards td.hidesm{display:none}
+  .cards td.pl{flex:1 1 100%;order:4}
   .cards td[data-l]::before{content:attr(data-l) " ";color:var(--muted);font-size:12.5px}
   .cards td.g .gv{margin-right:0}
   table{font-size:13.5px}
@@ -188,8 +192,8 @@ details{margin-top:12px} summary{cursor:pointer;color:var(--accent);font-size:14
 <header class="mast"><div class="wrap">
   <div class="row"><h1>籌碼雷達</h1><nav class="tabs" role="tablist" id="tabs" aria-label="市場"></nav>
     <div class="side"><span id="asof">資料載入中…</span><button class="btn" id="btnConv" title="切換漲跌顏色">紅漲綠跌</button><button class="btn" id="btnSync">同步</button><button class="btn" id="btnFull">重新抓取</button></div></div>
-  <nav class="toc" id="toc" aria-label="頁內導覽"></nav>
 </div></header>
+<div class="bar"><div class="wrap"><nav class="toc" id="toc" aria-label="頁內導覽"></nav></div></div>
 <div class="wrap"><div id="msg" role="status" aria-live="polite"></div>
 <main id="main">
   <section class="panel" id="now"><div id="find"><label for="q">查個股</label><input type="search" id="q" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="qs" placeholder="輸入代號或名稱"><div class="sugg" id="qs" role="listbox" hidden></div></div><div id="nowBody"><p class="muted">資料載入中…</p></div></section>
@@ -354,7 +358,7 @@ function renderBuy(){
   $("buyT").textContent = `買進名單 ${v.list.length} 檔`; $("buyNote").textContent = `每一關都過的有 ${v.n_pass} 檔，取總分最高的，同產業最多 ${Math.ceil(R.cap / 100 * R.n)} 檔`;
   $("buyBody").innerHTML = `<dl class="gl">${v.gates.map(k => `<div><dt>${esc(s.gates[k].name)}</dt><dd>${esc(s.gates[k].ask)}</dd></div>`).join("")}</dl>
     <table class="cards"><thead><tr><th class="l">名次</th><th class="l">股票</th><th>收盤</th><th>總分</th><th>5 日變化</th><th>20 日變化</th>${gateTh()}<th class="l">模型買進</th><th></th></tr></thead><tbody>${v.list.map((c, i) => { const r = rowOf(c); if (!r) return "";
-    const h = held.get(c); return `<tr data-c="${esc(c)}" tabindex="0"><td class="l hidesm">${i + 1}</td><td class="l stk">${stk(r)}</td><td class="r">${price(r)}</td><td class="tot" data-l="總分">${kOf(r) ?? "—"}</td><td class="hidesm">${dtxt(diff(r, 2))}</td><td class="hidesm">${dtxt(diff(r, 3))}</td>${gateTd(r)}<td class="l nw">${h ? `${+h.d.slice(5, 7)}/${+h.d.slice(8)} <span class="${tone(h.r)}">${sg(h.r)}</span>` : `<span class="muted">未持有</span>`}</td><td class="r">${starBtn(c)}</td></tr>`; }).join("")}</tbody></table>
+    const h = held.get(c); return `<tr data-c="${esc(c)}" tabindex="0"><td class="l hidesm">${i + 1}</td><td class="l stk">${stk(r)}</td><td class="px">${price(r)}</td><td class="tot" data-l="總分">${kOf(r) ?? "—"}</td><td class="hidesm">${dtxt(diff(r, 2))}</td><td class="hidesm">${dtxt(diff(r, 3))}</td>${gateTd(r)}<td class="l nw" data-l="模型">${h ? `${+h.d.slice(5, 7)}/${+h.d.slice(8)} <span class="${tone(h.r)}">${sg(h.r)}</span>` : `<span class="muted">未持有</span>`}</td><td class="st">${starBtn(c)}</td></tr>`; }).join("")}</tbody></table>
     <p class="small" style="margin-top:10px">分數是和全市場比的百分位：總分 97 代表贏過 97% 的股票，每一關 50 分以上算過關（✓）。名單每天收盤後更新。</p>`;
   // model portfolio, open and closed positions side by side
   const b = v.book[S.freq], ST = {keep:["go", "續抱"], next:["wait", "調整日賣"], sell:["out", "隔天賣"]};
@@ -387,9 +391,9 @@ function renderMine(){
   if (!scr()) return;
   if (!mine.length){ $("mineBody").innerHTML = `<p class="empty">還沒有加入股票。加入後，這裡每天告訴你照規則該續抱、下次調整日賣，還是馬上換掉。</p>`; return; }
   const st = sum().study?.v?.[verKey()]?.states;
-  const none = c => `<tr><td class="l stk"><b>${esc(c)}</b></td><td class="l muted wide" colspan="${v ? 5 : 3}">今天的資料沒有這檔，可能停牌、下市或代號有誤</td><td class="r">${starBtn(c)}</td></tr>`;
+  const none = c => `<tr><td class="l stk"><b>${esc(c)}</b></td><td class="l muted wide" colspan="${v ? 5 : 3}">今天的資料沒有這檔，可能停牌、下市或代號有誤</td><td class="st">${starBtn(c)}</td></tr>`;
   if (v) $("mineBody").innerHTML = `<table class="cards"><thead><tr><th class="l">股票</th><th>收盤</th><th class="l">照規則</th><th>總分</th><th>5 日</th><th class="l">沒過的關卡</th><th>同樣分數的股票，後來一季</th><th></th></tr></thead><tbody>${mine.map(({c}) => { const r = rowOf(c); if (!r) return none(c); const a = advice(r), k = kOf(r), x = st?.[stateOf(k)]?.["60"]?.all, bad = k == null ? [] : failed(r);
-    return `<tr data-c="${esc(c)}" tabindex="0"><td class="l stk">${stk(r)}</td><td class="r">${price(r)}</td><td class="l"><span class="pill ${a.cls}">${a.t}</span> <span class="small">${esc(a.why)}</span></td><td class="r" data-l="總分">${k ?? "—"}</td><td class="hidesm">${dtxt(diff(r, 2))}</td><td class="l wide">${k == null ? "—" : bad.length ? `<div class="lights">${bad.map(g => gv(r.g?.[g], sum().gates[g].name)).join("")}</div>` : "全部過關"}</td><td class="wide" data-l="同分數的股票後來一季">${x ? `<span class="${tone(x.x)}">${sg(x.x)}</span> <span class="small">和平均股票比</span>` : "—"}</td><td class="r">${starBtn(c)}</td></tr>`; }).join("")}</tbody></table>`;
+    return `<tr data-c="${esc(c)}" tabindex="0"><td class="l stk">${stk(r)}</td><td class="px">${price(r)}</td><td class="l pl"><span class="pill ${a.cls}">${a.t}</span> <span class="small">${esc(a.why)}</span></td><td class="tot" data-l="總分">${k ?? "—"}</td><td class="hidesm">${dtxt(diff(r, 2))}</td><td class="l wide">${k == null ? "—" : bad.length ? `<div class="lights">${bad.map(g => gv(r.g?.[g], sum().gates[g].name)).join("")}</div>` : "全部過關"}</td><td class="wide" data-l="同分數的股票後來一季">${x ? `<span class="${tone(x.x)}">${sg(x.x)}</span> <span class="small">和平均股票比</span>` : "—"}</td><td class="st">${starBtn(c)}</td></tr>`; }).join("")}</tbody></table>`;
   else $("mineBody").innerHTML = `<div class="scroll"><table><thead><tr><th class="l">股票</th><th>收盤</th>${sum().ref.map(f => `<th>${refName(f)}</th>`).join("")}<th></th></tr></thead><tbody>${mine.map(({c}) => { const r = rowOf(c); return r ? `<tr data-c="${esc(c)}" tabindex="0"><td class="l stk">${stk(r)}</td><td>${price(r)}</td>${sum().ref.map(f => `<td>${num(r.f[f.k], f.nd)}</td>`).join("")}<td>${starBtn(c)}</td></tr>` : none(c); }).join("")}</tbody></table></div>`;
 }
 $("wlForm").onsubmit = async e => {
@@ -422,7 +426,7 @@ $("listBody").onclick = e => { const b = e.target.closest("[data-sort]"), p = e.
 // ---------- one stock ----------
 const shard = c => [...c].reduce((a, x) => a + x.charCodeAt(0), 0) % (sum()?.shards || 8);
 async function series(c){ const k = shard(c), key = S.m + k; if (!S.ser[key]) S.ser[key] = await getJSON(`data/${S.m}/series_${k}.js`); const x = S.ser[key]; return {d: x.dates, w: x.wdates, s: x.data[c]}; }
-const HN = {"20":"一個月（20 日）", "60":"一季（60 日）", "120":"半年（120 日）"};
+const HN = {"20":"一個月", "60":"一季", "120":"半年"};              // 20, 60 and 120 trading days
 let opener = null;
 async function openStock(c){
   const r = rowOf(c), s = sum(), v = V(); if (!r) return; if ($("drawer").hidden) opener = document.activeElement;
@@ -432,7 +436,7 @@ async function openStock(c){
   $("sheet").innerHTML = `<header><div><p class="muted n">${esc(r.c)}${r.x ? "・" + esc(r.x) : ""}${r.i ? "・" + esc(r.i) : ""}</p><h2 id="dT">${esc(r.n)}</h2><p class="n">收盤 ${price(r)}　<span class="muted">${esc(s.asof)}</span></p></div><div style="display:flex;gap:6px;align-items:center">${starBtn(c)}<button class="btn" id="dX">關閉</button></div></header>
   ${v ? `<div class="verdict"><strong class="n">${k ?? "—"}</strong><div><p><span class="pill ${a.cls}">持有的話：${a.t}</span></p><p class="txt">${esc(line)}。${k != null ? `總分贏過 ${k}% 的股票，5 日前 ${kOf(r, 2) ?? "—"}、20 日前 ${kOf(r, 3) ?? "—"}。` : ""}</p></div></div>
   <section><h3>每一關的分數</h3>${v.gates.map(g => { const G = s.gates[g], x = r.g?.[g]; return `<div class="gate"><div><b>${esc(G.name)}</b><div class="meter ${x != null && x < 50 ? "bad" : ""}"><i style="width:${x ?? 0}%"></i></div><span class="n">${x ?? "—"} ${x == null ? "" : x >= 50 ? "過關" : "沒過"}</span></div><dl>${G.inputs.map(n => `<dt title="${esc(n.why)}">${esc(n.label)}：${esc(n.why)}</dt><dd>${vu(r.v?.[n.k], n.nd, n.unit)}</dd>`).join("")}</dl></div>`; }).join("")}<p class="small" style="margin-top:6px">橫條中間的線是 50 分，過了就算過關。分數是和全市場比的百分位。</p></section>
-  ${st ? `<section><h3>${i >= 0 ? "過去進買進名單的股票" : `過去總分同樣在「${STATE[stateOf(k)]}」的股票`}，後來怎麼樣</h3><table><thead><tr><th class="l">之後</th><th>平均贏過一般股票</th><th>贏的比例</th><th>有效年數</th><th>2021 年後</th></tr></thead><tbody>${["20", "60", "120"].map(h => { const x = st[h]?.all, o = st[h]?.oos; return x ? `<tr><td class="l">${HN[h]}</td><td class="${tone(x.x)}">${sg(x.x)}</td><td>${pc(x.beat, 0)}</td><td>${x.x >= 0 ? x.pos_years : x.years - x.pos_years}／${x.years}</td><td class="${tone(o?.x)}">${sg(o?.x)}</td></tr>` : ""; }).join("")}</tbody></table><p class="small" style="margin-top:6px">贏的比例常常不到一半，平均仍然是正的，因為少數大漲的股票貢獻了大部分報酬。所以要分散持有，不能只押一兩檔。</p></section>` : ""}` : ""}
+  ${st ? `<section><h3>${i >= 0 ? "過去進買進名單的股票" : `過去總分同樣在「${STATE[stateOf(k)]}」的股票`}，後來怎麼樣</h3><div class="scroll"><table><thead><tr><th class="l">之後</th><th>和平均股票比</th><th>贏的比例</th><th>同方向的年數</th><th>2021 年後</th></tr></thead><tbody>${["20", "60", "120"].map(h => { const x = st[h]?.all, o = st[h]?.oos; return x ? `<tr><td class="l">${HN[h]}</td><td class="${tone(x.x)}">${sg(x.x)}</td><td>${pc(x.beat, 0)}</td><td>${x.x >= 0 ? x.pos_years : x.years - x.pos_years}／${x.years}</td><td class="${tone(o?.x)}">${sg(o?.x)}</td></tr>` : ""; }).join("")}</tbody></table></div><p class="small" style="margin-top:6px">${(st["60"]?.all?.x ?? 0) > 0 ? "這是很多檔的平均，單一檔贏的機會大約一半，平均會贏是因為少數大漲的股票。所以要分散持有，不要只押一兩檔。" : "這是很多檔的平均，單一檔仍然可能上漲，但這一組長期比平均股票差。"}</p></section>` : ""}` : ""}
   <section><h3>近半年股價${v ? "與總分" : ""}</h3><div id="cPx"></div>${v ? `<div id="cK" style="margin-top:6px"></div>` : ""}</section>
   <section><h3>籌碼走勢</h3><div class="multi" id="cChips"><p class="small">載入中…</p></div></section>
   ${fl.length ? `<section><h3>${v ? "其他籌碼數據（只供參考，不列入評分）" : "籌碼數據"}</h3><table><thead><tr><th class="l">項目</th><th>數值</th><th>全市場百分位</th></tr></thead><tbody>${fl.map(f => `<tr><td class="l">${esc(f.label)}</td><td>${vu(r.f[f.k], f.nd, f.unit)}</td><td>${r.p[f.k] ?? "—"}</td></tr>`).join("")}</tbody></table>${v ? `<p class="small" style="margin-top:6px">這些項目單獨或加進規則後沒有讓成績變好，檢驗結果在成績與依據。</p>` : ""}</section>` : ""}
@@ -472,6 +476,7 @@ function renderProof(){
   $("proofNote").textContent = `${me}，對照${bn}（含息）`;
   const row = (t, q) => q ? `<tr><td class="l">${t}<small class="muted" style="display:block">${q.from.slice(0, 7)} 至 ${q.to.slice(0, 7)}</small></td><td><b>${pc(q.ann)}</b></td><td>${pc(q.ann_b)}</td><td>${pc(q.ann_ew)}</td><td><b>${pc(q.mdd)}</b></td><td>${pc(q.mdd_b)}</td><td><b>${num(q.sharpe, 2)}</b></td><td>${num(q.sharpe_b, 2)}</td></tr>` : "";
   const ys = (p.years || []).filter(y => y.b != null), lag = ys.filter(y => y.p < y.b).length, t = p.trades || {}, cap = Math.ceil(R.cap / 100 * R.n), D = sv.drop, base = p.full;
+  const swap = D ? v.gates.map(g => [g, D[g]?.[S.freq]?.full]).filter(([, x]) => x && x.ann > base.ann + .01 && x.mdd < base.mdd - .05).map(([g, x]) => `「${s.gates[g].name}」讓年化少 ${num((x.ann - base.ann) * 100, 1)}%，換到最大回檔從 ${num(-x.mdd * 100, 0)}% 縮小到 ${num(-base.mdd * 100, 0)}%。`).join("") : "";
   const drow = (n, x, c) => `<tr${c ? ` class="me"` : ""}><td class="l">${n}</td><td>${pc(x.full.ann)}</td><td>${c ? "—" : sg(x.full.ann - base.ann)}</td><td>${pc(x.full.mdd)}</td><td>${num(x.full.sharpe, 2)}</td><td>${pc(x.oos?.ann)}</td></tr>`;
   let picks = "";
   if (w?.sharpe?.picks && w.names){ const all = [...Object.values(w.sharpe.picks), ...Object.values(w.ann.picks)], c = Object.keys(w.names).map(k => [w.names[k], all.filter(x => x.includes(k)).length / all.length]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]); picks = `被挑中的比例：${c.map(([n, q]) => `${n} ${pc(q, 0)}`).join("、")}。`; }
@@ -487,11 +492,11 @@ function renderProof(){
   if (sv.states){ const K = ["list", "a", "b", "c", "d", "e", "f"], X = K.map(q => sv.states[q]?.["60"]?.all), mx = Math.max(...X.map(x => Math.abs(x?.x || 0)), .001), nm = q => q === "list" ? "買進名單" : "總分" + STATE[q];
     h += `<div><h3>總分高低，後來一季差多少</h3><p class="small">和同一天的平均股票比，還沒扣成本</p><div class="bars" style="margin-top:8px">${K.map((q, i) => X[i] ? `<div><span>${nm(q)}</span><span class="trk" title="${X[i].years} 年中 ${X[i].pos_years} 年為正，t 值 ${num(X[i].t, 1)}"><i class="${X[i].x >= 0 ? "p" : "m"}" style="width:${(Math.abs(X[i].x) / mx * 48).toFixed(1)}%"></i></span><b class="n">${sg(X[i].x)}</b></div>` : "").join("")}</div>
     <details><summary>看一個月、一季、半年的數字</summary><div class="scroll"><table><thead><tr><th class="l">分組</th><th>一個月</th><th>一季</th><th>半年</th><th>一季，2021 年後</th><th>一季為正</th></tr></thead><tbody>${K.map(q => { const x = sv.states[q]; return x ? `<tr><td class="l nw">${nm(q)}</td>${["20", "60", "120"].map(n => `<td class="${tone(x[n]?.all?.x)}">${sg(x[n]?.all?.x)}</td>`).join("")}<td class="${tone(x["60"]?.oos?.x)}">${sg(x["60"]?.oos?.x)}</td><td>${x["60"]?.all ? `${x["60"].all.years} 年中 ${x["60"].all.pos_years} 年` : "—"}</td></tr>` : ""; }).join("")}</tbody></table></div></details></div>`; }
-  if (D) h += `<div><h3>每一關值多少</h3><p class="small">拿掉一關、其他不變。拿掉後變差，代表這一關有用</p><div class="scroll" style="margin-top:8px"><table><thead><tr><th class="l">做法</th><th>年化</th><th>差多少</th><th>最大回檔</th><th>夏普值</th><th>2021 年後</th></tr></thead><tbody>${drow("全部關卡", p, 1)}${v.gates.map(g => D[g]?.[S.freq]?.full ? drow(`不看「${esc(s.gates[g].name)}」`, D[g][S.freq]) : "").join("")}${["10", "30"].map(n => sv.size?.[n]?.[S.freq]?.full ? drow(`改成 ${n} 檔`, sv.size[n][S.freq]) : "").join("")}</tbody></table></div></div>`;
+  if (D) h += `<div><h3>每一關值多少</h3><p class="small">拿掉一關、其他不變。拿掉後變差，代表這一關有用</p><div class="scroll" style="margin-top:8px"><table><thead><tr><th class="l">做法</th><th>年化</th><th>差多少</th><th>最大回檔</th><th>夏普值</th><th>2021 年後</th></tr></thead><tbody>${drow("全部關卡", p, 1)}${v.gates.map(g => D[g]?.[S.freq]?.full ? drow(`不看「${esc(s.gates[g].name)}」`, D[g][S.freq]) : "").join("")}${["10", "30"].map(n => sv.size?.[n]?.[S.freq]?.full ? drow(`改成 ${n} 檔`, sv.size[n][S.freq]) : "").join("")}</tbody></table></div>${swap ? `<p class="small" style="margin-top:6px">${esc(swap)}</p>` : ""}</div>`;
   if (sv.states || D) h += `</div>`;
   if (st.published?.length) h += `<h3>${S.m === "us" ? "和三檔做法類似的 ETF 比" : "和公開的籌碼策略比"}</h3><p class="small">${S.m === "us" ? "跟著大型投資人或股價動能選股，而且真的買得到的基金，含息報酬" : "照原作者公布的做法，用我們的資料和同樣的成本重跑一次"}</p><div class="scroll" style="margin-top:6px"><table><thead><tr><th class="l">策略</th><th class="l">${S.m === "us" ? "做法" : "原作者公布的成績"}</th><th>年化</th><th>同期${esc(bn)}</th><th>最大回檔</th><th>夏普值</th><th>2021 年後</th></tr></thead><tbody><tr class="me"><td class="l">籌碼雷達：${esc(me)}</td><td class="l">—</td><td>${pc(base.ann)}</td><td>${pc(base.ann_b)}</td><td>${pc(base.mdd)}</td><td>${num(base.sharpe, 2)}</td><td>${pc(p.oos?.ann)}</td></tr>${st.published.map(x => `<tr><td class="l" style="min-width:16em">${esc(x.name)}${x.src || x.note ? `<small class="muted" style="display:block">${[x.src, x.note].filter(Boolean).map(esc).join("・")}</small>` : ""}</td><td class="l" style="min-width:12em">${esc(x.claim)}</td><td>${pc(x.full?.ann)}</td><td>${pc(x.full?.ann_b)}</td><td>${pc(x.full?.mdd)}</td><td>${num(x.full?.sharpe, 2)}</td><td>${pc(x.oos?.ann)}</td></tr>`).join("")}</tbody></table></div>`;
   if (sv.tried?.length) h += `<h3>試過、沒有採用的做法</h3><details style="margin-top:0"><summary>看 ${sv.tried.length - 1} 種做法的成績</summary><p class="small">每月調整的版本，每次只改一件事。沒有明顯變好的就不採用，因為規則愈複雜，成績愈可能是湊出來的。</p><div class="scroll" style="margin-top:6px"><table><thead><tr><th class="l">做法</th><th>年化</th><th>最大回檔</th><th>夏普值</th><th>2021 年後</th></tr></thead><tbody>${sv.tried.map((x, i) => `<tr${i ? "" : ` class="me"`}><td class="l">${esc(x.name)}${x.why ? `<small class="muted" style="display:block">${esc(x.why)}</small>` : ""}</td><td>${pc(x.ann)}</td><td>${pc(x.mdd)}</td><td>${num(x.sharpe, 2)}</td><td>${pc(x.oos)}</td></tr>`).join("")}</tbody></table></div></details>`;
-  if (st.facts?.length) h += `<h3>每一項籌碼單獨檢驗</h3><details style="margin-top:0"><summary>看 ${st.facts.length} 項的結果</summary><p class="small">照一般說法比較好的那 20% 股票，後來一季比最差的 20% 多漲多少。負數代表實際結果和一般說法相反。</p><div class="scroll" style="margin-top:6px"><table><thead><tr><th class="l">項目</th><th class="l">一般說法</th><th>一季差距</th><th>為正的年數</th><th>t 值</th><th>2021 年後</th><th class="l">結果</th></tr></thead><tbody>${st.facts.slice().sort((a, b) => b.x - a.x).map(x => `<tr><td class="l">${esc(x.label)}</td><td class="l">${x.sign > 0 ? "愈高愈好" : "愈低愈好"}</td><td class="${tone(x.x)}">${sg(x.x)}</td><td>${x.pos}／${x.years}</td><td>${num(x.t, 1)}</td><td class="${tone(x.oos)}">${sg(x.oos)}</td><td class="l">${x.used ? `<span class="pill go">列入評分</span>` : x.ok ? `<span class="pill">單獨有效，加進規則沒有更好</span>` : x.t != null && x.t <= -2 ? `<span class="pill out">和一般說法相反</span>` : `<span class="pill wait">差別不明顯</span>`}</td></tr>`).join("")}</tbody></table></div></details>`;
+  if (st.facts?.length) h += `<h3>每一項籌碼單獨檢驗</h3><details style="margin-top:0"><summary>看 ${st.facts.length} 項的結果</summary><p class="small">照一般說法比較好的那 20% 股票，後來一季比最差的 20% 多漲多少。負數代表實際結果和一般說法相反。波動低的股票單獨看沒有比較會漲，列入評分是為了讓回檔變小。</p><div class="scroll" style="margin-top:6px"><table><thead><tr><th class="l">項目</th><th class="l">一般說法</th><th>一季差距</th><th>為正的年數</th><th>t 值</th><th>2021 年後</th><th class="l">結果</th></tr></thead><tbody>${st.facts.slice().sort((a, b) => b.x - a.x).map(x => `<tr><td class="l">${esc(x.label)}</td><td class="l">${x.sign > 0 ? "愈高愈好" : "愈低愈好"}</td><td class="${tone(x.x)}">${sg(x.x)}</td><td>${x.pos}／${x.years}</td><td>${num(x.t, 1)}</td><td class="${tone(x.oos)}">${sg(x.oos)}</td><td class="l">${x.used > 0 ? `<span class="pill go">列入評分</span>` : x.used < 0 ? `<span class="pill go">反過來列入評分</span>` : x.ok ? `<span class="pill">單獨有效，加進規則沒有更好</span>` : x.t != null && x.t <= -2 ? `<span class="pill out">和一般說法相反</span>` : `<span class="pill wait">差別不明顯</span>`}</td></tr>`).join("")}</tbody></table></div></details>`;
   $("proofBody").innerHTML = h;
   if (p.curve) lines($("cEq"), {x: p.curve.d, s: [{name: "平均股票", color: "var(--s0)", v: p.curve.e, w: 1.5}, {name: bn, short: bn.length > 5 ? "ETF" : bn, color: "var(--s2)", v: p.curve.b}, {name: "規則", color: "var(--s1)", v: p.curve.p, w: 2.5}], h: 320, log: true, ends: true, f: q => num(q, q >= 10 ? 1 : 2) + " 元", ty: q => q + " 元", label: "規則、基金與平均股票的累積報酬"});
   if (p.years) years($("cYr"), p.years, "規則", bn);
@@ -512,7 +517,7 @@ function renderData(){
 
 // ---------- load ----------
 async function getJSON(u){ const r = await fetch(u, {cache: "no-cache"}); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }
-function renderToc(){ const v = V(); $("toc").innerHTML = [["now", "今天"], v && ["buy", "買進名單"], ["mine", "我的持股"], !v && ["rank", "籌碼排行"], v && ["model", "模型持股"], v && ["avoid", "避開名單"], v && ["proof", "成績與依據"], ["market", "市場籌碼"], ["data", "資料檢查"]].filter(Boolean).map(([k, t]) => `<a href="#${k}">${t}</a>`).join(""); }
+function renderToc(){ const v = V(); $("toc").innerHTML = [["now", mName(S.m) + "今天"], v && ["buy", "買進名單"], ["mine", "我的持股"], !v && ["rank", "籌碼排行"], v && ["model", "模型持股"], v && ["avoid", "避開名單"], v && ["proof", "成績與依據"], ["market", "市場籌碼"], ["data", "資料檢查"]].filter(Boolean).map(([k, t]) => `<a href="#${k}">${t}</a>`).join(""); }
 function renderAll(){ $("asof").textContent = `資料日 ${sum().asof}`; for (const f of [renderToc, renderNow, renderBuy, renderMine, renderList, renderProof, renderMarket, renderData]) f(); }
 async function load(){
   const m = S.m; if (!S.sum[m]) $("nowBody").innerHTML = `<p class="muted">${esc(mName(m))}資料載入中…</p>`;

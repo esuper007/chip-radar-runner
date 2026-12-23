@@ -40,7 +40,7 @@ def _links(page: str) -> list[str]:
 
 
 def _date_in(url: str) -> dt.date | None:
-    m = re.search(r"(20\d{6})", url)
+    m = re.search(r"(20\d{6})", url.rsplit("/", 1)[-1])       # only the file name: folder names can look like a date
     if not m:
         m6 = re.search(r"(?<!\d)(\d{2})(\d{2})(\d{2})(?!\d)", url.rsplit("/", 1)[-1])
         if not m6:

@@ -24,6 +24,7 @@ SERIES_DAYS = 130
 # chip facts shown for reference only: they are not part of the rule (label, unit, decimals, factor -> shown value)
 REFERENCE = {
     "tw": [("foreign_net_20", "外資 20 日買賣超占股本", "%", 2, 0.01), ("trust_net_20", "投信 20 日買賣超占股本", "%", 2, 0.01), ("foreign_ratio", "外資持股比率", "%", 1, 1),
+           ("foreign_ratio_chg_60", "外資持股比率 60 日變化", "百分點", 2, 1),
            ("margin_use", "融資使用率", "%", 1, 1), ("margin_chg_20", "融資餘額 20 日變化", "%", 1, 1), ("daytrade_ratio_20", "當沖占成交量", "%", 1, 1),
            ("sbl_ratio", "借券賣出餘額占股本", "%", 2, 1), ("big400_pct", "400 張以上大戶持股", "%", 1, 1), ("big400_chg_4w", "大戶持股 4 週變化", "百分點", 2, 1),
            ("retail_chg_4w", "50 張以下散戶持股 4 週變化", "百分點", 2, 1), ("insider_pledge_ratio", "董監質押比率", "%", 1, 1)],
@@ -38,10 +39,11 @@ REFERENCE = {
            ("margin_ratio_jp", "信用倍率（買殘／賣殘）", "倍", 2, 1), ("margin_buy_pct", "融資買殘占上市股數", "%", 2, 1), ("margin_buy_vol", "融資買殘是日均量的幾倍", "倍", 1, 1),
            ("margin_buy_chg_20", "買殘 20 日變化", "%", 1, 1), ("margin_sell_chg_20", "賣殘 20 日變化", "%", 1, 1)],
 }
-CHARTS = {"tw": ["foreign_ratio", "big_flow_20", "sbl_dtc", "short_margin_ratio", "rev_yoy_3m", "big400_pct"],
+CHARTS = {"tw": ["foreign_net_60", "trust_net_60", "foreign_ratio", "sbl_dtc", "short_margin_ratio", "rev_yoy_3m", "big400_pct"],
           "us": ["f13_act_share", "inst_own_pct", "short_interest_pct"], "cn": ["margin_amt_ratio", "margin_chg_20", "short_qty_chg_20", "north_pct"],
           "hk": ["south_pct", "short_sell_ratio_20", "short_pos_value_ratio"], "jp": ["short_pos_pct", "margin_ratio_jp", "margin_buy_vol"]}
-CHART_LABELS = {"foreign_ratio": ("外資持股比率", "%"), "big_flow_20": ("外資＋投信 20 日買賣超占成交量", "%"), "sbl_dtc": ("借券賣出回補天數", "天"),
+CHART_SCALE = {"foreign_net_60": 0.01, "trust_net_60": 0.01}           # factor value x scale = the number shown
+CHART_LABELS = {"foreign_net_60": ("外資 60 日買賣超占股本", "%"), "trust_net_60": ("投信 60 日買賣超占股本", "%"), "foreign_ratio": ("外資持股比率", "%"), "sbl_dtc": ("借券賣出回補天數", "天"),
                 "short_margin_ratio": ("券資比", "%"), "rev_yoy_3m": ("近 3 個月營收年增率", "%"), "big400_pct": ("400 張以上大戶持股", "%"),
                 "f13_act_share": ("持有它的集中型投資人比例", "%"), "inst_own_pct": ("13F 機構持股", "%"), "short_interest_pct": ("空單占流通股數", "%"),
                 "margin_amt_ratio": ("融資餘額是日均成交額的幾倍", "倍"), "margin_chg_20": ("融資餘額 20 日變化", "%"), "short_qty_chg_20": ("融券餘量 20 日變化", "%"),
@@ -139,7 +141,7 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
     wk = np.arange(len(win))[::-1][::5][::-1]
     names = [n for n in CHARTS.get(mk, []) if n in fs.factors]
     pxw = fs.price.iloc[-SERIES_DAYS:].values
-    fw = {n: fs.factors[n].iloc[-SERIES_DAYS:].values[wk] for n in names}
+    fw = {n: fs.factors[n].iloc[-SERIES_DAYS:].values[wk] * CHART_SCALE.get(n, 1) for n in names}
     kw = {vk: v["rank"][-SERIES_DAYS:] for vk, v in res["versions"].items()} if res else {}
     shards: dict[int, dict] = {i: {} for i in range(SHARDS)}
     for r in rows:

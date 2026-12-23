@@ -1,6 +1,6 @@
 """Weekly evidence behind the rule, shown on the page's 成績與依據 section (dist/<market>/study.json).
 
-  facts      what every single chip fact was worth on its own, and whether the rule uses it
+  facts      what every single chip fact was worth on its own; used = 1 when the rule scores it that way, -1 the other way round
   drop       the rule without one of its gates; `size` the rule with 10 or 30 stocks instead of 20
   states     what happened after a stock stood in the best 5%, 15%, 40% ... of the market
   tried      other ways of doing it (market timing, trailing stops, more gates ...) with the same costs
@@ -72,7 +72,7 @@ def _curve(ctx, nav, s0):
 def facts_table(ctx: S.Ctx, V: dict, split: int, h: int = 60) -> list[dict]:
     """Best 20% minus worst 20% of the market on one fact, average over the next quarter."""
     days, x = S.forward_excess(ctx, h)
-    used = {i.key for keys in G.VERSIONS[ctx.market].values() for k in keys[1] for i in G.GATES[ctx.market][k].inputs}
+    used = {i.key: i.sign for keys in G.VERSIONS[ctx.market].values() for k in keys[1] for i in G.GATES[ctx.market][k].inputs}
     ix = ctx.cal[days]
     out = []
     for name, sign in FACTS[ctx.market]:
@@ -93,7 +93,7 @@ def facts_table(ctx: S.Ctx, V: dict, split: int, h: int = 60) -> list[dict]:
         q, y = d.groupby([d.index.year, d.index.quarter]).mean(), d.groupby(d.index.year).mean()
         i, o = d[d.index < ctx.cal[split]], d[d.index >= ctx.cal[split]]
         t = S._tstat(q.values, 1)
-        row = {"k": name, "label": LABELS.get(name, name), "sign": sign, "used": name in used,
+        row = {"k": name, "label": LABELS.get(name, name), "sign": sign, "used": used.get(name, 0) * sign,
                "x": round(float(d.mean()), 4), "t": round(t, 2) if t is not None else None, "years": int(len(y)), "pos": int((y > 0).sum()),
                "is": round(float(i.mean()), 4) if len(i) > 20 else None, "oos": round(float(o.mean()), 4) if len(o) > 20 else None,
                "best": round(float(np.nanmean(hi if sign > 0 else lo)), 4), "worst": round(float(np.nanmean(lo if sign > 0 else hi)), 4)}
@@ -119,8 +119,9 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
         add(name, why, sims, nav, s0)
         return nav, s0, sims
     nav, s0, sims = go("現在的規則", "")
-    go("只在調整日賣，平常都不動", "總分掉很多也等到下次調整日", exit_=None)
-    go("只看總分，不要求每一關都過半", "某一關很差可以靠別關補", buy_=ctx.extra["buy"])
+    go("只在調整日賣，平常都不動", "總分掉很多也等到下次調整日。成績差不多時，保留能早一點換掉的規則", exit_=None)
+    known = ctx.extra["buy"] & np.all([np.isfinite(Gp[k]) for k in keys], axis=0)
+    go("只看總分，不要求每一關都過", "某一關很差可以靠別關補回來。成績差不多時，保留比較容易自己檢查的規則", buy_=known)
 
     def stop(name, why, bad):                    # a price stop: the stock is sold (and replaced) the day the condition is true
         r = S.pct_rank(tot, ctx.ok)
@@ -245,8 +246,9 @@ def published_tw(ctx: S.Ctx, split: int, slip) -> list[dict]:
         top = _top(dist, uni & (sbl <= 0.0005), 50)
         sims = [S.simulate(ctx, S.schedule(ctx.cal, "M", a), top, top, dist, 50, start=G.START, slip=slip) for a in (1, 11, 21)]
         s0 = max(x.start for x in sims)
+        rare = np.mean([(R["value20"].values[t, h] < S.MIN_VALUE["tw"]).mean() for x in sims for t, h in x.holdings.items() if len(h)])
         add(f"沒有借券賣出餘額＋接近一年高點，前 50 檔（{tag}）", "TEJ 台灣經濟新報", "2013–2025 年化 21.7%（同期大盤 13.6%）",
-            f"平均選到 {np.mean([x.n_avg for x in sims]):.0f} 檔", np.nanmean([x.nav / x.nav[s0] for x in sims], axis=0), s0, sims)
+            f"平均選到 {np.mean([x.n_avg for x in sims]):.0f} 檔" + (f"，其中 {rare * 100:.0f}% 日均成交不到 3,000 萬元，不容易買到" if rare > 0.05 else ""), np.nanmean([x.nav / x.nav[s0] for x in sims], axis=0), s0, sims)
     if "foreign_share_20" in F and np.isfinite(F["foreign_share_20"].values[split:]).any():
         large = ctx.extra["buy"] & (S.pct_rank(R["mcap"].values, listed) >= 0.7)
         ff, tf = _z(F["foreign_flow_20"].values, large), _z(F["trust_flow_20"].values, large)
