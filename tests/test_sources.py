@@ -102,3 +102,14 @@ def test_13f_change_is_unknown_for_a_new_listing_or_rename():
     assert np.isclose(b["OLD"], 10) and np.isclose(b["SMALL"], 2)
     assert b[["NEW", "RENAMED", "NOBODY"]].isna().all() and x["f13_w_chg"].loc[day, ["NEW", "RENAMED", "NOBODY"]].isna().all()
     assert x["f13_act_share"].loc[day, "NEW"] > 0 and np.isnan(x["f13_act_share"].loc[day, "NOBODY"])
+
+
+def test_one_block_trade_is_not_a_quarter_of_buying():
+    import numpy as np
+    import pandas as pd
+    from pipeline.factors import cap_day, rsum
+    d = pd.bdate_range("2026-01-01", periods=60)
+    net = pd.DataFrame({"BLOCK": [-10.0] * 59 + [50000.0], "STEADY": [100.0] * 60, "NEW": [100.0] * 60}, index=d)
+    normal = pd.DataFrame({"BLOCK": 500.0, "STEADY": 500.0, "NEW": np.nan}, index=d)
+    s = rsum(cap_day(net, normal), 60).iloc[-1]
+    assert s["BLOCK"] == -90 and s["STEADY"] == 6000 and s["NEW"] == 6000
