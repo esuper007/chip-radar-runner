@@ -249,7 +249,7 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, wide
+    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, trading_context, wide
 
     s = pd.Timestamp(since)
     price, sb, ss, sp = (store.load(x, s) for x in ("price", "southbound", "shortsell", "shortpos"))
@@ -281,7 +281,9 @@ def build_factors(store: Store, since: str = "2014-01-01"):
             "short": [("short_sell_ratio_20", -1), ("short_pos_value_ratio", -1), ("short_pos_chg_4w", -1)]}
     weights = {"inst": 0.5, "short": 0.5}
     series = ["south_pct", "short_sell_ratio_20", "short_pos_value_ratio"]
-    return FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+    fs_.raw = trading_context(px, vol, W(price, "close"))
+    return fs_
 
 
 LABELS = {"south_pct": "港股通(南向)持股%", "south_chg_5": "南向持股5日變化(pp)", "south_chg_20": "南向持股20日變化(pp)",

@@ -71,47 +71,65 @@ def _tpex_date(d: dt.date) -> str:
 
 
 # ---------------------------------------------------------------- 三大法人
+# T86 changed its columns twice: 12 columns until 2014-11 (自營商 not split), 16 until 2017-12-15 (自行買賣 / 避險
+# split), 19 since (外資自營商 on its own). TPEx has the same three generations (24+ columns today).
+_INST_POS = {
+    "twse": {12: dict(fb=2, fs=3, foreign=4, tb=5, ts=6, trust=7, dealer_self=10, inst_total=11),
+             16: dict(fb=2, fs=3, foreign=4, tb=5, ts=6, trust=7, dealer_self=11, dealer_hedge=14, inst_total=15),
+             19: dict(fb=2, fs=3, foreign=4, foreign_dealer=7, tb=8, ts=9, trust=10, dealer_self=14, dealer_hedge=17,
+                      inst_total=18)},
+    "tpex": {12: dict(fb=2, fs=3, foreign=4, tb=5, ts=6, trust=7, dealer_self=10, inst_total=11),
+             16: dict(fb=2, fs=3, foreign=4, tb=5, ts=6, trust=7, dealer_self=11, dealer_hedge=14, inst_total=15),
+             24: dict(fb=2, fs=3, foreign=4, foreign_dealer=7, tb=11, ts=12, trust=13, dealer_self=16,
+                      dealer_hedge=19, inst_total=23)},
+}
+
+
+def _inst_rows(fields: list, data: list, mkt: str) -> list[dict]:
+    """Rows of one 三大法人 table; the column positions depend on how many columns that year's table has."""
+    n = len(fields)
+    pos = _INST_POS[mkt]
+    key = n if n in pos else 24 if mkt == "tpex" and n > 19 else None
+    if key is None:
+        log.warning("%s inst: %d columns not recognised: %s", mkt, n, fields)
+        return []
+    ix = dict(pos[key])
+    if key == 24:
+        ix["inst_total"] = n - 1
+    out = []
+    for r in data:
+        x = {k: num(r[i]) for k, i in ix.items()}
+        gross = lambda a, b: (x.get(a) or 0) + (x.get(b) or 0) if x.get(a) is not None else None
+        out.append(dict(code=r[0], foreign=x["foreign"], foreign_dealer=x.get("foreign_dealer", 0.0), trust=x["trust"],
+                        dealer_self=x.get("dealer_self"), dealer_hedge=x.get("dealer_hedge", 0.0),
+                        inst_total=x["inst_total"], foreign_gross=gross("fb", "fs"), trust_gross=gross("tb", "ts"),
+                        mkt="TWSE" if mkt == "twse" else "TPEx"))
+    return out
+
+
+def _inst_mismatch(rows: list[dict]) -> int:
+    parts = ("foreign", "foreign_dealer", "trust", "dealer_self", "dealer_hedge")
+    return sum(1 for x in rows if None not in [x[k] for k in parts] + [x["inst_total"]]
+               and abs(sum(x[k] for k in parts) - x["inst_total"]) > 1)
+
+
 def fetch_inst(d: dt.date) -> pd.DataFrame:
     rows = []
     j = http_json(f"{TWSE}/fund/T86", {"date": ymd(d), "selectType": "ALLBUT0999", "response": "json"})
     if _ok_twse(j):
-        for r in j["data"]:
-            rows.append(dict(code=r[0], foreign=num(r[4]), foreign_dealer=num(r[7]), trust=num(r[10]),
-                             dealer_self=num(r[14]), dealer_hedge=num(r[17]), inst_total=num(r[18]), mkt="TWSE"))
-        bad = sum(1 for x in rows if None not in (x["foreign"], x["foreign_dealer"], x["trust"], x["dealer_self"],
-                                                   x["dealer_hedge"], x["inst_total"])
-                  and abs(x["foreign"] + x["foreign_dealer"] + x["trust"] + x["dealer_self"] + x["dealer_hedge"]
-                          - x["inst_total"]) > 1)
+        rows = _inst_rows(j.get("fields") or [], j["data"], "twse")
+        bad = _inst_mismatch(rows)
         record_check("tw_inst_components", d, bad == 0, f"三大法人合計 = 各法人加總（不符 {bad} 檔）", 0, bad)
     try:
         j = http_json(f"{TPEX}/insti/dailyTrade",
                       {"type": "Daily", "sect": "EW", "date": _tpex_date(d), "response": "json"})
         f, data = _tpex_table(j)
         if data:
-            ix = dict(
-                foreign=_col(f, "外資", "買賣超", exclude=("外資自營商-",)) ,
-                foreign_dealer=_col(f, "外資自營商", "買賣超"),
-                trust=_col(f, "投信", "買賣超"),
-                dealer_self=_col(f, "自行買賣", "買賣超"),
-                dealer_hedge=_col(f, "避險", "買賣超"),
-                inst_total=_col(f, "三大法人", "買賣超"),
-            )
-            if len(f) >= 24 and (ix["foreign"] is None or ix["trust"] is None or len(set(f)) < len(f)):
-                # generic repeated headers (買進股數/賣出股數/買賣超股數 per group): use positions
-                ix = dict(foreign=4, foreign_dealer=7, trust=13, dealer_self=16, dealer_hedge=19, inst_total=len(f) - 1)
-            elif ix["foreign"] is None or ix["trust"] is None:
-                log.warning("TPEx inst fields not recognised: %s", f)
-            n0 = len(rows)
-            for r in data:
-                rows.append(dict(code=r[0], mkt="TPEx",
-                                 **{k: (num(r[i]) if i is not None else None) for k, i in ix.items()}))
-            tp = rows[n0:]
-            bad = sum(1 for x in tp if None not in (x["foreign"], x["foreign_dealer"], x["trust"], x["dealer_self"],
-                                                     x["dealer_hedge"], x["inst_total"])
-                      and abs(x["foreign"] + x["foreign_dealer"] + x["trust"] + x["dealer_self"] + x["dealer_hedge"]
-                              - x["inst_total"]) > 1)
+            tp = _inst_rows(f, data, "tpex")
+            rows += tp
+            bad = _inst_mismatch(tp)
             miss = sum(1 for x in tp if x["foreign"] is None)
-            record_check("tpex_inst_components", d, bad == 0 and miss == 0,
+            record_check("tpex_inst_components", d, bool(tp) and bad == 0 and miss == 0,
                          f"櫃買三大法人合計 = 各法人加總（不符 {bad} 檔，欄位缺漏 {miss} 檔）", 0, bad + miss)
     except Exception as e:  # TPEx outage must not kill TWSE data
         log.warning("TPEx inst %s failed: %s", d, e)
@@ -479,6 +497,108 @@ def fetch_insider() -> pd.DataFrame:
     return agg.drop(columns=["asof"])
 
 
+# ---------------------------------------------------------------- 月營收 (monthly revenue, 公開資訊觀測站)
+REVENUE_DAY = 11          # companies must report by the 10th: the figure counts from the 11th of the next month
+MOPS_REV = "https://mopsov.twse.com.tw/nas/t21/{mkt}/t21sc03_{roc}_{m}.csv"
+
+
+def revenue_public(y: int, m: int) -> pd.Timestamp:
+    """First day the revenue of month (y, m) is treated as known."""
+    return pd.Timestamp(y + (m == 12), m % 12 + 1, REVENUE_DAY)
+
+
+def _revenue_frame(df: pd.DataFrame, y: int, m: int) -> pd.DataFrame:
+    """Columns are found by name: MOPS files and the open-data API use the same Chinese labels."""
+    cols = {c: re.sub(r"\s", "", str(c)) for c in df.columns}
+    pick = lambda *must: next((c for c, n in cols.items() if all(x in n for x in must)), None)
+    c_code, c_rev, c_ly = pick("公司代號"), pick("當月營收"), pick("去年當月")
+    if not (c_code and c_rev and c_ly):
+        log.warning("revenue %d-%02d: columns not recognised: %s", y, m, list(cols.values()))
+        return pd.DataFrame()
+    out = pd.DataFrame({"code": df[c_code].astype(str).str.strip(), "rev": df[c_rev].map(num), "rev_ly": df[c_ly].map(num)})
+    out = out[out["code"].str.match(STOCK_RE) & out["rev"].notna()]
+    out["ym"] = y * 100 + m
+    out["date"] = revenue_public(y, m)
+    return out.drop_duplicates("code", keep="last")
+
+
+def fetch_revenue(y: int, m: int) -> pd.DataFrame:
+    """Monthly revenue of every listed and OTC company for one month (NT$ thousand)."""
+    parts = []
+    for mkt in ("sii", "otc"):
+        try:
+            b = http_bytes(MOPS_REV.format(mkt=mkt, roc=y - 1911, m=m), retries=3, timeout=60)
+            df = read_csv_bytes(b, dtype=str)
+            log_fields_once(f"revenue-{mkt}", df.columns)
+            parts.append(_revenue_frame(df, y, m))
+        except Exception as e:
+            log.warning("revenue %s %d-%02d: %s", mkt, y, m, type(e).__name__)
+    parts = [p for p in parts if not p.empty]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
+def fetch_revenue_latest() -> pd.DataFrame:
+    """Official open-data API: the latest month only (used when the MOPS file is not reachable)."""
+    parts = []
+    for url in ("https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"):
+        try:
+            data = http_json(url) or []
+            if not data:
+                continue
+            log_fields_once("revenue-openapi", data[0].items())
+            df = pd.DataFrame(data)
+            c = next((c for c in df.columns if "資料年月" in c), None)
+            ym = re.sub(r"\D", "", str(df[c].iloc[0])) if c else ""
+            if len(ym) == 5:
+                parts.append(_revenue_frame(df, int(ym[:3]) + 1911, int(ym[3:])))
+        except Exception as e:
+            log.warning("revenue open data: %s", type(e).__name__)
+    parts = [p for p in parts if not p.empty]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
+def update_revenue(store: Store, start: tuple[int, int] = (2013, 1), max_months: int = 200) -> int:
+    """Fill missing months (newest first). The last two months are always refreshed: late and corrected reports."""
+    have = store.load("revenue")
+    cnt = have.groupby("ym").size().to_dict() if not have.empty else {}
+    today = dt.date.today()
+    y, m = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
+    todo, k = [], 0
+    while (y, m) >= start:
+        if k < 2 or cnt.get(y * 100 + m, 0) < 1200:
+            todo.append((y, m))
+        k += 1
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    n = 0
+    for y, m in todo[:max_months]:
+        df = fetch_revenue(y, m)
+        if df.empty and (y, m) == todo[0]:
+            df = fetch_revenue_latest()
+        if not df.empty:
+            store.append("revenue", df)
+            n += len(df)
+    log.info("revenue: %d months checked, %d rows", min(len(todo), max_months), n)
+    return n
+
+
+def revenue_factors(rev: pd.DataFrame, W) -> dict:
+    """rev_yoy_3m   last three months together versus the same months a year ago (%)
+    rev_accel    how much that growth improved versus three months earlier (pp)
+    rev_high     1 when the three-month average is the highest of the last twelve months"""
+    r = rev.sort_values(["code", "ym"]).drop_duplicates(["code", "ym"], keep="last").copy()
+    g = r.groupby("code")
+    r3 = g["rev"].transform(lambda x: x.rolling(3, min_periods=3).sum())
+    l3 = g["rev_ly"].transform(lambda x: x.rolling(3, min_periods=3).sum())
+    r["rev_yoy_3m"] = ((r3 / l3.where(l3 > 0) - 1) * 100).clip(-100, 500)
+    r["rev_yoy"] = ((r["rev"] / r["rev_ly"].where(r["rev_ly"] > 0) - 1) * 100).clip(-100, 500)
+    r["_r3"] = r3
+    g = r.groupby("code")
+    r["rev_accel"] = r["rev_yoy_3m"] - g["rev_yoy_3m"].shift(3)
+    hi = g["_r3"].transform(lambda x: x.rolling(12, min_periods=10).max())
+    r["rev_high"] = (r["_r3"] >= hi * 0.9999).astype("float32").where(hi.notna())
+    return {k: W(r, k, 45) for k in ("rev_yoy_3m", "rev_yoy", "rev_accel", "rev_high")}
+
+
 # ---------------------------------------------------------------- 除權除息 (official adjustment events)
 def _roc_or_iso(x) -> dt.date | None:
     s_ = re.sub(r"[^0-9/]", "/", str(x)).strip("/")
@@ -713,6 +833,10 @@ def update_weekly_monthly(store: Store) -> None:
         store.append("insider", fetch_insider(), keys=("date", "code"))
     except Exception as e:
         log.error("insider failed: %s", e)
+    try:
+        update_revenue(store, max_months=24)
+    except Exception as e:
+        log.error("revenue failed: %s", e)
     uni = fetch_universe()
     if not uni.empty:
         uni["date"] = pd.Timestamp(dt.date.today())
@@ -721,7 +845,7 @@ def update_weekly_monthly(store: Store) -> None:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2012-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, streak, wide
+    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, streak, trading_context, wide
 
     s = pd.Timestamp(since)
     price = store.load("price", s)
@@ -841,11 +965,28 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     # --- 董監 (monthly)
     if not ins.empty:
         ins = ins[pd.to_datetime(ins["date"]).dt.day == 1]      # valid snapshots are monthly (資料年月)
-        ins = ins.sort_values("date")
+        # the month's table is published around the 15th-20th of the next month: it counts from the 21st
+        ins = ins.assign(date=pd.to_datetime(ins["date"]) + pd.DateOffset(months=1, days=20)).sort_values("date")
         ins["insider_net_chg_raw"] = ins.groupby("code")["insider_shares"].diff()
         f["insider_ratio"] = W(ins, "insider_shares", 70) / sh * 100
         f["insider_pledge_ratio"] = W(ins, "insider_pledge", 70) / W(ins, "insider_shares", 70).where(lambda x: x > 0) * 100
         f["insider_net_chg"] = W(ins, "insider_net_chg_raw", 70) / sh * 100
+
+    # --- 法人買超佔成交量, 外資成交比重
+    v20, v60 = rsum(vol, 20).where(lambda x: x > 0), rsum(vol, 60).where(lambda x: x > 0)
+    big = fo.fillna(0) + tr.fillna(0)
+    big = big.where(has_inst)
+    f["big_flow_20"] = rsum(big, 20) / v20 * 100
+    f["big_flow_60"] = rsum(big, 60) / v60 * 100
+    f["foreign_flow_20"] = rsum(fo, 20) / v20 * 100
+    f["trust_flow_20"] = rsum(tr, 20) / v20 * 100
+    if "foreign_gross" in inst:
+        f["foreign_share_20"] = rsum(W(inst, "foreign_gross"), 20) / (2 * v20) * 100
+
+    # --- 月營收
+    rev = store.load("revenue")
+    if not rev.empty:
+        f.update(revenue_factors(rev, W))
 
     # --- 價格背景
     f.update(price_context(px, vol, shares))
@@ -912,6 +1053,10 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     qual += foreign_flow_check(W(qfii, "foreign_shares", 0), fo, sh)
     fs_ = FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, labels, series, liquid, ms)
     fs_.quality = qual
+    close = W(quote, "close", 5).fillna(px)
+    fs_.raw = trading_context(px, vol, close)
+    fs_.raw["mcap"] = (close * sh).astype("float32")
+    fs_.raw["trust_amt"] = (tr * close).astype("float32")           # 投信當日買賣超金額
     return fs_
 
 

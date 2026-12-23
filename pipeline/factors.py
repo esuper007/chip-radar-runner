@@ -26,6 +26,7 @@ class FactorSet:
     liquid: pd.DataFrame | None = None          # bool wide mask of investable stocks
     market_series: dict[str, pd.Series] = field(default_factory=dict)  # market-level chip series
     quality: list = field(default_factory=list)                        # build-time data checks
+    raw: dict[str, pd.DataFrame] = field(default_factory=dict)         # helper frames: value20, mcap, cost ...
 
 
 # ---------------------------------------------------------------- wide helpers
@@ -154,6 +155,21 @@ def price_context(px: pd.DataFrame, vol: pd.DataFrame | None, shares: pd.DataFra
     if vol is not None and shares is not None:
         f["turnover_20"] = rsum(vol, 20) / 20 / shares.where(shares > 0) * 100
     return f
+
+
+def trading_context(px: pd.DataFrame, vol: pd.DataFrame, close: pd.DataFrame | None = None) -> dict:
+    """Helper frames every market shares.
+    value20  average daily traded value over 20 days (local currency, as-traded close)
+    cost250  volume-weighted average price of the last year = what the average buyer of that year paid
+    high250 / ma20 / ma60 / ma120  one-year high and moving averages of the adjusted close"""
+    v = vol.fillna(0)
+    amt = rsum((close if close is not None else px) * vol, 20, 0.5) / 20
+    pv = (px * vol).fillna(0).rolling(250, min_periods=120).sum()
+    vv = v.rolling(250, min_periods=120).sum()
+    p = px.ffill(limit=5)
+    return {"value20": amt.astype("float32"), "cost250": (pv / vv.where(vv > 0)).astype("float32"),
+            "high250": p.rolling(250, min_periods=120).max().astype("float32"),
+            **{f"ma{n}": p.rolling(n, min_periods=int(n * 0.8)).mean().astype("float32") for n in (20, 60, 120)}}
 
 
 # ---------------------------------------------------------------- scoring

@@ -61,6 +61,31 @@ def fetch_shares() -> pd.DataFrame:
     return df[["cik", "val", "end"]].rename(columns={"val": "shares"})
 
 
+def fetch_shares_history(start_year: int = 2013) -> pd.DataFrame:
+    """Cover-page shares outstanding of every 10-Q / 10-K quarter: what each company reported at the time."""
+    today, frames = dt.date.today(), []
+    for y in range(start_year, today.year + 1):
+        for q in range(1, 5):
+            if (y, q) >= (today.year, (today.month - 1) // 3 + 1):
+                break
+            try:
+                j = http_json(f"https://data.sec.gov/api/xbrl/frames/dei/EntityCommonStockSharesOutstanding/shares/CY{y}Q{q}I.json",
+                              retries=2)
+                frames.append(pd.DataFrame(j["data"])[["cik", "end", "val"]])
+            except Exception as e:
+                log.warning("shares frame CY%dQ%dI: %s", y, q, type(e).__name__)
+    if not frames:
+        return pd.DataFrame()
+    df = pd.concat(frames, ignore_index=True).rename(columns={"val": "shares"})
+    df["date"] = pd.to_datetime(df["end"], errors="coerce")
+    df = df[(df["shares"] > 0) & df["date"].notna()].drop_duplicates(["date", "cik"], keep="last")
+    log.info("shares history: %d company-quarters", len(df))
+    return df[["date", "cik", "shares"]]
+
+
+SHARES_LAG = 10           # the cover-page date is a few days before the filing reaches the public
+
+
 # N-2 is left out on purpose: business development companies (e.g. ARCC) file it but report like
 # operating companies (10-K/10-Q) and trade as stocks.
 FUND_FORMS = {"N-CSR", "N-CSRS", "N-CSR/A", "N-CSRS/A", "N-CEN", "N-CEN/A", "NPORT-P", "NPORT-P/A", "N-30D"}
@@ -366,6 +391,9 @@ def update_periodic(store: Store, d: dt.date, lookback_days: int = 45) -> None:
 
 
 def _periodic_universe(store: Store, d: dt.date, lookback_days: int) -> None:
+    hist = store.dates("shares_hist")
+    if not hist or (d - max(hist)).days > 100:          # one-time history, then once per quarter
+        store.append("shares_hist", fetch_shares_history(2013 if not hist else d.year - 1), keys=("date", "cik"))
     uni = fetch_universe()
     if not uni.empty:
         uni["date"] = pd.Timestamp(d)
@@ -495,7 +523,8 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, wide
+    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, trading_context, wide
+    from ..prices import later_splits, today_shares, traded_close
 
     s = pd.Timestamp(since)
     price = store.load("price", s)
@@ -504,18 +533,22 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     ins = store.load("insider", s)
     act = store.load("activist", s)
     ftd = store.load("ftd", s)
-    # --- point-in-time: data only counts from the day it was actually public ---
-    si = _available(si, "si")
-    ftd_pub = _available(ftd, "ftd")      # ftd itself is kept for the CUSIP -> ticker map
-    ins = _available(ins, "insider")
     f13 = store.load("inst13f", s)
     uni = store.load("universe")
-    shr = store.load("shares")
+    shr, shr_hist = store.load("shares"), store.load("shares_hist")
 
     cal = pd.DatetimeIndex(sorted(pd.to_datetime(price["date"].unique())))
     u = uni.sort_values("date").drop_duplicates("code", keep="last").set_index("code")
     funds = fund_codes(store)          # closed-end funds / ETFs are not stocks: keep them out entirely
     codes = pd.Index(sorted((set(price["code"].unique()) & set(u.index)) - funds), name="code")
+    # --- share counts restated in today's share basis (Yahoo's prices and volumes already are) ---
+    k = later_splits(cal, codes, store.load("splits"))
+    si = today_shares(si, "si", k)
+    ftd = today_shares(ftd, "fails", k)
+    # --- point-in-time: data only counts from the day it was actually public ---
+    si = _available(si, "si")
+    ftd_pub = _available(ftd, "ftd")      # ftd itself is kept for the CUSIP -> ticker map
+    ins = _available(ins, "insider")
     if funds:
         log.info("excluding %d fund/ETF tickers", len(funds & set(u.index)))
     W = lambda df, col, lim=0: wide(df, col, cal, codes, lim)
@@ -524,13 +557,21 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     vol = W(price, "volume")
     dollar_vol = W(price, "close") * vol
 
-    # shares outstanding: SEC cover-page figure per CIK -> ticker
+    # shares outstanding: what each company's own filings said at the time (SEC cover pages, CIK -> ticker);
+    # quarters without a filing on record fall back to the nearest known figure
     shares = pd.DataFrame(index=cal, columns=codes, dtype="float32")
     if not shr.empty:
         last = shr.sort_values("end").drop_duplicates("cik", keep="last").set_index("cik")["shares"]
         sh_map = u["cik"].map(last)
         shares = pd.DataFrame(sh_map.reindex(codes).values[None, :].repeat(len(cal), 0), index=cal,
                               columns=codes).astype("float32")
+    if not shr_hist.empty:
+        one = u.reset_index().drop_duplicates("cik").set_index("cik")["code"]
+        h = shr_hist.assign(code=shr_hist["cik"].map(one)).dropna(subset=["code"])
+        h = today_shares(h, "shares", k)
+        h["date"] = pd.to_datetime(h["date"]) + pd.Timedelta(days=SHARES_LAG)
+        hw = W(h, "shares", 400).where(lambda x: x > 0)
+        shares = hw.where(hw.notna(), hw.bfill()).where(lambda x: x.notna(), shares)
     sh = shares.where(shares > 0)
 
     f: dict[str, pd.DataFrame] = {}
@@ -563,10 +604,10 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["activist_13d_90"] = rsum(since_start(W(a, "n_13d").fillna(0), act), 63, 0)
     # 13F institutional ownership (quarterly, CUSIP -> ticker via FTD map)
     if not f13.empty and not ftd.empty:
-        cmap = ftd.dropna(subset=["cusip", "code"]).drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
+        cmap = ftd.dropna(subset=["cusip", "code"]).sort_values("date").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
         q = f13.assign(code=f13["cusip"].map(cmap)).dropna(subset=["code"])
         q = q.groupby(["date", "code"]).agg(inst_shares=("inst_shares", "sum"), n_mgr=("n_mgr", "sum")).reset_index()
-        q = q.sort_values("date")
+        q = today_shares(q.sort_values("date"), "inst_shares", k)
         q["n_mgr_chg"] = q.groupby("code")["n_mgr"].pct_change(fill_method=None) * 100
         q["inst_sh_chg"] = q.groupby("code")["inst_shares"].pct_change(fill_method=None) * 100
         lag = 70  # 13F appears ~45 days after quarter end; ffill a full quarter
@@ -577,8 +618,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
 
     # the $3 floor uses the price the stock really traded at that day (Yahoo closes are split-adjusted,
     # so a stock that later did reverse splits would otherwise look expensive in the past)
-    from ..prices import traded_close
-    raw_close = traded_close(W(price, "close"), store.load("splits"))
+    raw_close = W(price, "close") if k is None else W(price, "close") * k
     liquid = (rsum(dollar_vol, 20) / 20 >= 2_000_000) & (raw_close >= 3)
     try:        # counts only: stock-days that passed the old (split-adjusted) floor but not the as-traded one
         old_liq = (rsum(dollar_vol, 20) / 20 >= 2_000_000) & (W(price, "close") >= 3)
@@ -605,7 +645,10 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     weights = {"inst": 0.35, "insider": 0.25, "short": 0.3, "holders": 0.10}
     series = ["short_interest_pct", "short_interest_dtc", "short_vol_ratio_20", "insider_net_buy_90",
               "inst_own_pct", "ftd_pct_20"]
-    return FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+    fs_.raw = trading_context(px, vol, W(price, "close"))
+    fs_.raw["mcap"] = (W(price, "close") * sh).astype("float32")
+    return fs_
 
 
 LABELS = {

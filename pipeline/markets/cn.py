@@ -65,7 +65,9 @@ def fetch_flow(d: dt.date) -> pd.DataFrame:
         df = _ak().stock_individual_fund_flow_rank(indicator="今日")
     except Exception as e:                       # East Money push2 often refuses overseas IPs
         log.warning("em fund flow failed (%s); falling back to 10jqka", e)
-        t = _ak().stock_fund_flow_individual(symbol="即时")
+        ak = _ak()
+        ths = getattr(ak, "stock_fund_flow_individual_ths", None) or ak.stock_fund_flow_individual
+        t = ths(symbol="即时")
         log_fields_once("ths_flow", t.columns)
         out = pd.DataFrame({"code": _norm_code(t[_pick(t, "代码")])})
 
@@ -107,15 +109,37 @@ def fetch_lhb(start: dt.date, end: dt.date) -> pd.DataFrame:
     return out.groupby(["date", "code"], as_index=False)["lhb_inst_net"].sum()
 
 
-def fetch_gdhs() -> pd.DataFrame:
-    df = _ak().stock_zh_a_gdhs(symbol="最新")
-    log_fields_once("gdhs", df.columns)
-    c_date = _pick(df, "统计截止日") or _pick(df, "截止日") or _pick(df, "日期")
+def _gdhs_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """date = the day the holders were counted; ann = the day the company published it."""
+    c_date = _pick(df, "统计截止日", "本次") or _pick(df, "统计截止日") or _pick(df, "截止日")
+    c_ann = _pick(df, "公告日")
     out = pd.DataFrame({"code": _norm_code(df[_pick(df, "代码")]),
                         "holders": pd.to_numeric(df[_pick(df, "股东户数", "本次")], errors="coerce"),
                         "holders_chg_pct": pd.to_numeric(df[_pick(df, "增减比例")], errors="coerce"),
-                        "date": pd.to_datetime(df[c_date], errors="coerce")})
+                        "date": pd.to_datetime(df[c_date], errors="coerce"),
+                        "ann": pd.to_datetime(df[c_ann], errors="coerce") if c_ann else pd.NaT})
     return out.dropna(subset=["date"])
+
+
+def fetch_gdhs() -> pd.DataFrame:
+    df = _ak().stock_zh_a_gdhs(symbol="最新")
+    log_fields_once("gdhs", df.columns)
+    return _gdhs_frame(df)
+
+
+def gdhs_public(gd: pd.DataFrame) -> pd.Series:
+    """The day a holder count became public: the announcement date when known, otherwise the legal deadline of the
+    report it belongs to (Q1 by 4/30, half-year by 8/31, Q3 by 10/31, annual by 4/30); other counts +20 days."""
+    d = pd.to_datetime(gd["date"])
+    late = d + pd.Timedelta(days=20)
+    y, md = d.dt.year, d.dt.month * 100 + d.dt.day
+    for key, add, mm, dd in ((331, 0, 4, 30), (630, 0, 8, 31), (930, 0, 10, 31), (1231, 1, 4, 30)):
+        hit = md == key
+        late = late.where(~hit, pd.to_datetime(dict(year=y + add, month=mm, day=dd)))
+    if "ann" in gd:
+        a = pd.to_datetime(gd["ann"])
+        late = a.where(a.notna() & (a >= d), late)
+    return late
 
 
 def fetch_ggcg() -> pd.DataFrame:
@@ -251,13 +275,7 @@ def backfill_day(store: Store, d: dt.date) -> dict:
     if d.month in (1, 4, 7, 10) and d.day <= 7 and d.weekday() == 0:
         q = (pd.Timestamp(d) - pd.DateOffset(days=10)) + pd.offsets.QuarterEnd(0)
         try:
-            df = _ak().stock_zh_a_gdhs(symbol=q.strftime("%Y%m%d"))
-            c_date = _pick(df, "统计截止日") or _pick(df, "截止日")
-            store.append("gdhs", pd.DataFrame({
-                "code": _norm_code(df[_pick(df, "代码")]),
-                "holders": pd.to_numeric(df[_pick(df, "股东户数", "本次")], errors="coerce"),
-                "holders_chg_pct": pd.to_numeric(df[_pick(df, "增减比例")], errors="coerce"),
-                "date": pd.to_datetime(df[c_date], errors="coerce")}).dropna(subset=["date"]))
+            store.append("gdhs", _gdhs_frame(_ak().stock_zh_a_gdhs(symbol=q.strftime("%Y%m%d"))))
         except Exception as e:
             log.warning("gdhs %s: %s", q, e)
     return res
@@ -398,7 +416,7 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, streak, wide
+    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, streak, trading_context, wide
 
     s = pd.Timestamp(since)
     price, mg, fl, lhb, gd, gg = (store.load(x, s) for x in ("price", "margin", "flow", "lhb", "gdhs", "ggcg"))
@@ -429,7 +447,8 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["north_chg_20"] = chg(f["north_pct"], 20)
     if not lhb.empty:
         f["lhb_inst_60"] = rsum(since_start(W(lhb, "lhb_inst_net").fillna(0), lhb), 60, 0) / (rsum(amount, 60) / 60).where(lambda x: x > 0)
-    if not gd.empty:
+    if not gd.empty:                                      # counts from the day it was published, not the count date
+        gd = gd.assign(date=gdhs_public(gd)).sort_values("date")
         f["holders_chg_q"] = W(gd, "holders_chg_pct", 130)
     if not gg.empty:
         f["insider_net_chg"] = rsum(since_start(W(gg, "holder_net_pct").fillna(0), gg), 126, 0)
@@ -456,7 +475,9 @@ def build_factors(store: Store, since: str = "2014-01-01"):
             "insider": [("insider_net_chg", 1)]}
     weights = {"inst": 0.4, "holders": 0.25, "margin": 0.2, "insider": 0.15}
     series = ["north_pct", "main_flow_20", "small_flow_20", "margin_amt_ratio", "holders_chg_q"]
-    return FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+    fs_.raw = trading_context(px, vol, close)
+    return fs_
 
 
 LABELS = {"north_pct": "陆股通(北向)持股%", "north_chg_5": "北向持股5日变化(pp)", "north_chg_20": "北向持股20日变化(pp)",

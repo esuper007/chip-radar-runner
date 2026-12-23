@@ -76,6 +76,10 @@ def cmd_prices(a):
     st.pull()
     prices.update(st, m.symbols(st), years_back=a.years, last_day=last_complete_day(a.market, m.TZ),
                   track_splits=getattr(m, "TRACK_SPLITS", False))
+    try:
+        prices.update_bench(st)
+    except Exception:
+        log.exception("benchmark prices failed")
     if hasattr(m, "delisted_prices"):            # survivorship bias: add stocks that no longer trade
         try:
             m.delisted_prices(st)
