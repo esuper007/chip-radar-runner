@@ -186,6 +186,7 @@ details{margin-top:12px} summary{cursor:pointer;color:var(--accent);font-size:14
 .ai{white-space:pre-wrap;font-size:14.5px}
 .dlg{position:fixed;inset:0;z-index:30;display:grid;place-items:center;padding:16px;background:rgba(8,16,28,.5)}
 .dlg>div{width:min(500px,100%);max-height:100%;overflow:auto;background:var(--surface);border-top:3px solid var(--rule);padding:20px}
+.lag{margin:8px 0 2px;padding:8px 12px;background:var(--warn-soft);border:1px solid var(--warn);max-width:none}
 .foot{font-size:13px;color:var(--muted);border-top:1px solid var(--line);padding-top:12px}
 @media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 </style>
@@ -218,6 +219,7 @@ details{margin-top:12px} summary{cursor:pointer;color:var(--accent);font-size:14
 {
 const MARKETS = [["tw","台股"],["us","美股"],["cn","陸股"],["hk","港股"],["jp","日股"]];
 const TRIGGER = "trig_01HjnWVhgCQEcR44RwMPsswG";                    // scheduled task that refreshes the data, updates this page and sends the reminder
+const AUTO = false;                                                 // true once that task runs daily with the text in scripts/daily_task.md; false = one button that says how to update
 const S = {m:"tw", sum:{}, scr:{}, ser:{}, ver:{}, freq:"M", sample:null, mcp:null, sort:null, page:0};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -232,6 +234,14 @@ const mName = k => (MARKETS.find(x => x[0] === k) || [k, k])[1];
 const near = d => { const [y, m, q] = d.split("-").map(Number), old = (Date.parse(sum().asof) - Date.parse(d)) / 864e5 > 360; return (old ? String(y).slice(2) + "/" : "") + m + "/" + q; };   // 9/14, with the year only when it is more than a year ago
 const WD = "日一二三四五六";
 const day = s => { if (!s) return "—"; const [y, m, d] = s.split("-").map(Number); return `${m}/${d}（${WD[new Date(y, m - 1, d).getDay()]}）`; };
+const today0 = () => { const t = new Date(); return new Date(t.getFullYear(), t.getMonth(), t.getDate()); };
+const READY = {tw:[8, 21.75], us:[-5, 18.5], cn:[8, 18], hk:[8, 18.5], jp:[9, 18]};       // UTC offset and local hour from which the day's data is out (as in scripts/sync.py)
+const behind = s => {                                                // weekdays whose data is out but not on this page; exchange holidays are not known here
+  const [o, h] = READY[S.m], t = new Date(Date.now() + o * 36e5); let e = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()), n = 0;
+  if (t.getUTCHours() + t.getUTCMinutes() / 60 < h + (AUTO ? 3 : 0)) e -= 864e5;
+  for (let x = Date.parse(s) + 864e5; x <= e; x += 864e5) if (new Date(x).getUTCDay() % 6) n++;
+  return n;
+};
 const sum = () => S.sum[S.m], scr = () => S.scr[S.m];
 const verKey = () => { const v = sum()?.v; if (!v) return null; return v[S.ver[S.m]] ? S.ver[S.m] : Object.keys(v)[0]; };
 const V = () => sum()?.v?.[verKey()];
@@ -243,7 +253,7 @@ const STATE = {a:"前 5%", b:"前 15%", c:"前 40%", d:"中段", e:"後 40%", f:
 const stateOf = k => k == null ? null : k > 95 ? "a" : k >= 85 ? "b" : k >= 60 ? "c" : k >= 40 ? "d" : k > 20 ? "e" : "f";
 function advice(r){                                                     // what the rule does with a stock that is already held
   const k = kOf(r);
-  if (k == null && kOf(r, 1) != null) return {cls:"wait", t:"今天沒有評分", why:`今天沒有成交，或股價還沒補齊。前一個交易日總分 ${kOf(r, 1)}`};
+  if (k == null && kOf(r, 1) != null) return {cls:"wait", t:"當天沒有評分", why:`當天沒有成交，或股價還沒補齊。前一個交易日總分 ${kOf(r, 1)}`};
   if (k == null) return {cls:"wait", t:"沒有評分", why: r?.ok === false ? "上市不到一年、成交太少或規模不夠大，不在評分範圍" : "籌碼資料不足"};
   if (k >= 85) return {cls:"go", t:"續抱", why:"總分在前 15%"};
   if (k >= 40) return {cls:"wait", t:"下次調整日賣", why:`總分掉出前 15%（目前贏過 ${k}% 的股票）`};
@@ -334,17 +344,18 @@ const failed = r => V().gates.filter(k => (r.g?.[k] ?? -1) < 50);
 const tick = x => `<button class="tick" data-open="${esc(x.c)}">${S.m === "us" ? esc(x.c) : `${esc(x.n)} <span class="muted">${esc(x.c)}</span>`}</button>`;
 function renderNow(){
   const s = sum(), v = V(), el = $("nowBody");
-  if (!v){ el.innerHTML = `<p class="say">${esc(mName(S.m))}只列籌碼數據，不給買賣結論</p><p class="txt" style="margin-top:8px">這個市場免費的籌碼資料歷史太短，或驗證沒有通過，所以沒有可以照著做的規則。你可以查單檔股票，或在籌碼排行裡排序比較。</p>`; return; }
+  if (!v){ el.innerHTML = `<p class="say">${esc(mName(S.m))}只列籌碼數據，不給買賣結論</p>${behind(s.asof) ? `<p class="txt lag">資料停在 ${day(s.asof)}，已經落後 ${behind(s.asof)} 個平日（國定假日也算在內）。</p>` : ""}<p class="txt" style="margin-top:8px">這個市場免費的籌碼資料歷史太短，或驗證沒有通過，所以沒有可以照著做的規則。你可以查單檔股票，或在籌碼排行裡排序比較。</p>`; return; }
   const b = v.book[S.freq], p = v.perf[S.freq], R = s.rule, sell = b.held.filter(h => h.s === "sell"), next = b.held.filter(h => h.s === "next"), f = p.full || {}, bn = R.bench.name;
   const lr = b.live, w = s.study?.walk, move = sell.length || b.buys.length, few = s.study?.v?.[verKey()]?.size?.["10"]?.[S.freq]?.full;
+  const lag = behind(s.asof), [ny, nm, nd] = b.next.split("-").map(Number), gone = new Date(ny, nm - 1, nd) < today0();
   const seg = (id, items, on) => `<span class="seg" id="${id}">${items.map(([k, t]) => `<button data-k="${k}" aria-pressed="${k === on}">${esc(t)}</button>`).join("")}</span>`;
   const mine = WL.items.filter(x => x.m === S.m).map(x => rowOf(x.c)).filter(r => r && kOf(r) != null), out = mine.filter(r => kOf(r) < 100 - R.exit), wait = mine.filter(r => kOf(r) >= 100 - R.exit && kOf(r) < 100 - R.keep);
   const line = (t, x) => `<div><b>${t}</b><span class="t">${x}</span></div>`;
   el.innerHTML = `<div class="ctrl"><span>依據${seg("segV", Object.entries(s.v).map(([k, x]) => [k, x.name]), verKey())}</span><span>調整頻率${seg("segF", [["M", "每月"], ["Q", "每季"]], S.freq)}</span></div>
-  <div class="today"><div><p class="say">${move ? `下一個交易日收盤：賣 ${sell.length} 檔、買 ${b.buys.length} 檔` : b.today ? "今天是調整日，持股不用換" : "今天不用動"}</p>
+  <div class="today"><div><p class="say">${lag ? `${day(s.asof)}收盤後的結論：` : ""}${move ? `${lag ? "" : "下一個交易日收盤："}賣 ${sell.length} 檔、買 ${b.buys.length} 檔` : b.today ? `${lag ? "" : "今天是"}調整日，持股不用換` : lag ? "不用動" : "今天不用動"}</p>${lag ? `<p class="txt lag">資料停在 ${day(s.asof)}，已經落後 ${lag} 個平日（國定假日也算在內）。先更新資料，再照著做。</p>` : ""}
     <div class="orders">${sell.length ? line("要賣", sell.map(tick).join("")) : ""}${b.buys.length ? line("要買", b.buys.map(tick).join("")) : ""}
-      ${line("照規則持有的人", `模型持有 ${b.held.length} 檔，下次調整日 ${day(b.next)}${next.length && !b.today ? `，目前有 ${next.length} 檔到時會賣：${next.map(tick).join("")}` : ""}`)}
-      ${line("今天才要開始", `從買進名單第一名往下買，每檔放 ${num(100 / R.n, 0)}% 資金，買滿 ${R.n} 檔${few?.ann != null ? `。資金不夠就買前 10 檔、每檔 10%，回測年化 ${pc(few.ann)}、最大回檔 ${pc(few.mdd)}` : ""}`)}
+      ${line("照規則持有的人", `模型持有 ${b.held.length} 檔，下次調整日 ${day(b.next)}${gone ? "，已經過了" : ""}${next.length && !b.today ? `，目前有 ${next.length} 檔到時會賣：${next.map(tick).join("")}` : ""}`)}
+      ${line("現在才要開始", `從買進名單第一名往下買，每檔放 ${num(100 / R.n, 0)}% 資金，買滿 ${R.n} 檔${few?.ann != null ? `。資金不夠就買前 10 檔、每檔 10%，回測年化 ${pc(few.ann)}、最大回檔 ${pc(few.mdd)}` : ""}`)}
       ${out.length ? line("我的股票該換掉", out.map(tick).join("")) : ""}${wait.length ? line("我的股票調整日賣", wait.map(tick).join("")) : ""}</div></div>
   <div class="kpi"><div><span>扣成本年化報酬</span><strong>${pc(f.ann)}</strong><span>${esc(bn)} ${pc(f.ann_b)}</span></div>
     <div><span>最大回檔</span><strong>${pc(f.mdd)}</strong><span>${esc(bn)} ${pc(f.mdd_b)}</span></div>
@@ -395,7 +406,7 @@ function renderMine(){
   if (!scr()) return;
   if (!mine.length){ $("mineBody").innerHTML = `<p class="empty">還沒有加入股票。加入你持有或觀察的股票後，這裡每天告訴你：持有的話，照規則該續抱、下次調整日賣，還是馬上換掉。</p>`; return; }
   const st = sum().study?.v?.[verKey()]?.states;
-  const none = c => `<tr><td class="l stk"><b>${esc(c)}</b></td><td class="l muted wide" colspan="${v ? 5 : 3}">今天的資料沒有這檔，可能停牌、下市或代號有誤</td><td class="st">${starBtn(c)}</td></tr>`;
+  const none = c => `<tr><td class="l stk"><b>${esc(c)}</b></td><td class="l muted wide" colspan="${v ? 5 : 3}">這份資料沒有這檔，可能停牌、下市或代號有誤</td><td class="st">${starBtn(c)}</td></tr>`;
   if (v) $("mineBody").innerHTML = `<table class="cards"><thead><tr><th class="l">股票</th><th>收盤</th><th class="l">持有的話</th><th>總分</th><th>5 日</th><th class="l">沒過的關卡</th><th>同樣分數的股票，後來一季</th><th></th></tr></thead><tbody>${mine.map(({c}) => { const r = rowOf(c); if (!r) return none(c); const a = advice(r), k = kOf(r), x = st?.[stateOf(k)]?.["60"]?.all, bad = k == null ? [] : failed(r);
     return `<tr data-c="${esc(c)}" tabindex="0"><td class="l stk">${stk(r)}</td><td class="px">${price(r)}</td><td class="l pl"><span class="pill ${a.cls}">${a.t}</span> <span class="small">${esc(a.why)}</span></td><td class="tot" data-l="總分">${k ?? "—"}</td><td class="hidesm">${dtxt(diff(r, 2))}</td><td class="l wide">${k == null ? "—" : bad.length ? `<div class="lights">${bad.map(g => gv(r.g?.[g], sum().gates[g].name)).join("")}</div>` : "全部過關"}</td><td class="wide" data-l="同分數的股票後來一季">${x ? `<span class="${tone(x.x)}">${sg(x.x)}</span> <span class="small">和平均股票比</span>` : "—"}</td><td class="st">${starBtn(c)}</td></tr>`; }).join("")}</tbody></table>`;
   else $("mineBody").innerHTML = `<div class="scroll"><table><thead><tr><th class="l">股票</th><th>收盤</th>${sum().ref.map(f => `<th>${refName(f)}</th>`).join("")}<th></th></tr></thead><tbody>${mine.map(({c}) => { const r = rowOf(c); return r ? `<tr data-c="${esc(c)}" tabindex="0"><td class="l stk">${stk(r)}</td><td>${price(r)}</td>${sum().ref.map(f => `<td>${num(r.f[f.k], f.nd)}</td>`).join("")}<td>${starBtn(c)}</td></tr>` : none(c); }).join("")}</tbody></table></div>`;
@@ -435,7 +446,7 @@ let opener = null;
 async function openStock(c){
   const r = rowOf(c), s = sum(), v = V(); if (!r) return; if ($("drawer").hidden) opener = document.activeElement;
   const k = kOf(r), i = v ? v.list.indexOf(c) : -1, a = v ? advice(r) : null, bad = v && k != null ? failed(r) : [], st = v && k != null ? s.study?.v?.[verKey()]?.states?.[i >= 0 ? "list" : stateOf(k)] : null;
-  const line = !v ? "" : k == null ? a.why : i >= 0 ? `今天買進名單第 ${i + 1} 名` : bad.length ? `不在買進名單：${bad.map(g => `「${s.gates[g].name}」`).join("、")}沒過` : `每一關都過，但總分排在前 ${s.rule.n} 名之後${s.rule.cap ? "或同產業已滿" : ""}`;
+  const line = !v ? "" : k == null ? a.why : i >= 0 ? `買進名單第 ${i + 1} 名` : bad.length ? `不在買進名單：${bad.map(g => `「${s.gates[g].name}」`).join("、")}沒過` : `每一關都過，但總分排在前 ${s.rule.n} 名之後${s.rule.cap ? "或同產業已滿" : ""}`;
   const fl = s.ref.filter(f => r.f[f.k] != null);
   $("sheet").innerHTML = `<header><div><p class="muted n">${esc(r.c)}${r.x ? "・" + esc(r.x) : ""}${r.i ? "・" + esc(r.i) : ""}</p><h2 id="dT">${esc(r.n)}</h2><p class="n">收盤 ${price(r)}　<span class="muted">${esc(s.asof)}</span></p></div><div style="display:flex;gap:6px;align-items:center">${starBtn(c)}<button class="btn" id="dX">關閉</button></div></header>
   ${v ? `<div class="verdict"><strong class="n">${k ?? "—"}</strong><div><p><span class="pill ${a.cls}">持有的話：${a.t}</span></p><p class="txt">${esc(line)}。${k != null ? `總分贏過 ${k}% 的股票，5 日前 ${kOf(r, 2) ?? "—"}、20 日前 ${kOf(r, 3) ?? "—"}。` : ""}</p></div></div>
@@ -526,14 +537,14 @@ function renderData(){
 
 // ---------- load ----------
 async function getJSON(u){ const r = await fetch(u, {cache: "no-cache"}); if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }
-function renderToc(){ const v = V(); $("toc").innerHTML = [["now", mName(S.m) + "今天"], v && ["buy", "買進名單"], ["mine", "我的股票"], !v && ["rank", "籌碼排行"], v && ["model", "模型持股"], v && ["avoid", "避開名單"], v && ["proof", "成績與依據"], ["market", "市場籌碼"], ["data", "資料檢查"]].filter(Boolean).map(([k, t]) => `<a href="#${k}">${t}</a>`).join(""); }
+function renderToc(){ const v = V(); $("toc").innerHTML = [["now", mName(S.m) + (behind(sum().asof) ? "結論" : "今天")], v && ["buy", "買進名單"], ["mine", "我的股票"], !v && ["rank", "籌碼排行"], v && ["model", "模型持股"], v && ["avoid", "避開名單"], v && ["proof", "成績與依據"], ["market", "市場籌碼"], ["data", "資料檢查"]].filter(Boolean).map(([k, t]) => `<a href="#${k}">${t}</a>`).join(""); }
 function renderAll(){ $("asof").textContent = `資料日 ${sum().asof}`; for (const f of [renderToc, renderNow, renderBuy, renderMine, renderList, renderProof, renderMarket, renderData]) f(); }
 async function load(){
   const m = S.m; if (!S.sum[m]) $("nowBody").innerHTML = `<p class="muted">${esc(mName(m))}資料載入中…</p>`;
   try {
     const [a, b] = await Promise.all([S.sum[m] || getJSON(`data/${m}/summary.js`), S.scr[m] || getJSON(`data/${m}/screen.js`)]);
     b.by ||= new Map(b.rows.map(r => [r.c, r])); S.sum[m] = a; S.scr[m] = b; if (m === S.m) renderAll();
-  } catch (e){ if (m === S.m) $("nowBody").innerHTML = `<p class="say">${esc(mName(m))}資料讀取失敗</p><p class="txt">請重新整理頁面；還是不行就按右上角「同步」。（${esc(e.message)}）</p>`; }
+  } catch (e){ if (m === S.m) $("nowBody").innerHTML = `<p class="say">${esc(mName(m))}資料讀取失敗</p><p class="txt">請重新整理頁面；還是不行就${AUTO ? "按右上角「同步」" : "跟 Claude 說「更新籌碼雷達」"}。（${esc(e.message)}）</p>`; }
 }
 $("tabs").innerHTML = MARKETS.map(([k, n]) => `<button role="tab" data-m="${k}">${n}</button>`).join("");
 function pick(m){ S.m = m; S.page = 0; mem.set("market", m); [...$("tabs").children].forEach(b => b.setAttribute("aria-selected", b.dataset.m === m)); $("q").value = ""; $("wlMsg").textContent = ""; load(); }
@@ -557,9 +568,11 @@ async function connect(){
 // ---------- refresh buttons ----------
 const JOB = {sync: ["同步最新結果", "約 5 到 10 分鐘", ["把已經算好的最新結果搬進這個頁面，不重新抓資料。", "每天早上和晚上本來就會自動同步，等不及時才需要按。"]],
   full: ["重新抓取資料", "約 20 到 40 分鐘", ["五個市場重新抓籌碼和股價、重算名單，完成後自動同步。", "平常不需要按，每個市場收盤後會自動更新。官方還沒公布前按，結果會和前一天一樣。"]]};
+const HOW = ["怎麼更新資料", "每日自動更新沒有打開，資料會停在上次更新的那天", ["要更新時，跟 Claude 說「更新籌碼雷達」，約 20 到 40 分鐘。", "想改成每天自動更新並收到提醒，跟 Claude 說「打開籌碼雷達每日更新」。"]];
 let job = null;
-function ask(k){ job = k; const [t, m, l] = JOB[k]; $("dlgT").textContent = t; $("dlgB").innerHTML = `<p>需要${m}。</p><ul class="plain">${l.map(x => `<li>${x}</li>`).join("")}</ul>`; $("dlg").hidden = false; $("dlgNo").focus(); }
-$("btnSync").onclick = () => ask("sync"); $("btnFull").onclick = () => ask("full"); $("dlgNo").onclick = () => { $("dlg").hidden = true; };
+function ask(k){ job = k; const [t, m, l] = k ? JOB[k] : HOW; $("dlgT").textContent = t; $("dlgB").innerHTML = `<p>${k ? "需要" : ""}${m}。</p><ul class="plain">${l.map(x => `<li>${x}</li>`).join("")}</ul>`; $("dlgOk").hidden = !k; $("dlgNo").textContent = k ? "取消" : "知道了"; $("dlg").hidden = false; $("dlgNo").focus(); }
+if (!AUTO){ $("btnFull").hidden = true; $("btnSync").textContent = "更新方式"; }
+$("btnSync").onclick = () => ask(AUTO ? "sync" : null); $("btnFull").onclick = () => ask("full"); $("dlgNo").onclick = () => { $("dlg").hidden = true; };
 $("dlg").onclick = e => { if (e.target === $("dlg")) $("dlg").hidden = true; };
 $("dlgOk").onclick = async () => {
   $("dlg").hidden = true; const say = t => { $("msg").textContent = t; }; if (!S.mcp){ say("這個檢視不能觸發更新，請在 claude.ai 開啟這個頁面。"); return; }

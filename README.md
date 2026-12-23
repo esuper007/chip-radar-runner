@@ -10,7 +10,7 @@ Release store-<市場>   歷史資料（每年一個 parquet，不佔 git 歷史
         │  pipeline.run build（每天）、pipeline.run study（每週）
         ▼
 分支 dist             當日結果：summary / screen / series / study（每次覆蓋）
-        │  排程工作（scripts/sync.py）
+        │  scripts/sync.py（手動，或打開每日排程工作）
         ▼
 claude.ai 儀表板「籌碼雷達」
 ```
@@ -56,7 +56,7 @@ claude.ai 儀表板「籌碼雷達」
 
 | 工作流程 | 何時執行 | 用途 |
 |---|---|---|
-| market-daily | 每個交易日收盤後；GitHub 常晚幾小時才開始，排程工作會補跑；也可手動 | 抓當日資料、更新股價、重算名單與成績、發佈到 `dist` |
+| market-daily | 每個交易日收盤後；GitHub 常晚幾小時才開始；也可手動 | 抓當日資料、更新股價、重算名單與成績、發佈到 `dist` |
 | weekly-study | 每週六 | 每一關的價值、其他做法、公開策略重跑，給頁面的「成績與依據」 |
 | all-markets | 手動 | 同時更新五個市場 |
 | backfill | 手動 | 回補歷史資料，超過 5.5 小時會自動接力 |
@@ -76,6 +76,6 @@ claude.ai 儀表板「籌碼雷達」
 | `pipeline/output.py` | 輸出儀表板用的 JSON |
 | `pipeline/quality.py` | 資料檢查 |
 | `pipeline/store.py` | Release 歷史資料存取（多個工作同時寫入時會安全合併） |
-| `scripts/sync.py` | 排程工作用：觸發更新、整理要上傳的檔案、產生提醒 |
+| `scripts/sync.py`、`scripts/daily_task.md` | 更新儀表板：觸發更新、整理要上傳的檔案、產生提醒，以及完整步驟 |
 | `dashboard/index.html` | 儀表板頁面原始碼 |
 | `tests/` | `python -m pytest tests` |
