@@ -74,7 +74,9 @@ r = next(r for r in rows if r['c'] == '2330'); ver = next(iter(s['v']))
 
 ## 6. 更新資料
 
-- 平常由排程工作每天自動更新。要馬上更新，在 runner repo 觸發單一市場：
+- `dist` 每天由 GitHub 自動重算，常晚幾小時。儀表板頁面的每日自動更新沒有打開，頁面會停在上次更新的資料。
+- 使用者說「更新籌碼雷達」時，照 runner repo 的 `scripts/daily_task.md` 步驟 1 到 5 做一次。說「打開籌碼雷達每日更新」時，照 `CLAUDE.md` 的步驟做。
+- 只重算單一市場：
   ```bash
   gh api -X POST repos/esuper007/chip-radar-runner/actions/workflows/market-daily.yml/dispatches -f ref=main -f 'inputs[market]=tw'
   ```
