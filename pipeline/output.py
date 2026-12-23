@@ -214,7 +214,8 @@ def _bench(mk):
 
 
 def _failed(quality: dict | None) -> list:
-    return [{"name": c["name"], "detail": c.get("detail", "")} for c in (quality or {}).get("checks", []) if not c.get("ok")]
+    """Checks that failed, without those of datasets that are only shown for reference."""
+    return [{"name": c["name"], "detail": c.get("detail", "")} for c in (quality or {}).get("checks", []) if not c.get("ok") and c.get("core", True)]
 
 
 def _alerts(s: dict, rows: list, quality: dict | None) -> dict:

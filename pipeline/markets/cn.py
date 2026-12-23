@@ -231,14 +231,18 @@ def daily(store: Store, d: dt.date) -> dict:
             m = fetch_margin(dd)
             store.append("margin", m)
             res[f"margin {dd}"] = len(m)
-    for name, fn in (("north", fetch_north), ("lhb", lambda: fetch_lhb(d - dt.timedelta(days=7), d)),
-                     ("gdhs", fetch_gdhs), ("ggcg", fetch_ggcg)):
+    jobs = [("north", fetch_north), ("lhb", lambda: fetch_lhb(d - dt.timedelta(days=7), d)), ("gdhs", fetch_gdhs)]
+    if str(store.load_meta("ggcg_at") or "") < str(d - dt.timedelta(days=6)):          # the whole history, 15 minutes: once a week
+        jobs.append(("ggcg", fetch_ggcg))
+    for name, fn in jobs:
         try:
             df = fn()
             store.append(name, df)
             res[name] = len(df)
+            if name == "ggcg" and len(df):
+                store.save_meta("ggcg_at", str(d))
         except Exception as e:
-            log.error("cn %s failed: %s", name, e)
+            log.error("cn %s failed: %s", name, type(e).__name__)
     try:
         uni = fetch_universe()
         uni["date"] = pd.Timestamp(d)

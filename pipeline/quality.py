@@ -32,15 +32,20 @@ EXPECTED_LAG = {"ftd": 35, "f13": 150, "revenue": 45, "si": 28, "tdcc": 10, "sho
                 "gdhs": 100, "invtype": 14, "insider": 85, "mtall": 4, "margin_cn": 3}
 
 
+# datasets the rule itself needs: only problems with these are worth a notification
+CORE = {"tw": {"quote", "inst", "margin", "sbl", "revenue"}, "us": {"price", "f13"}, "cn": {"price", "gdhs"}}
+
+
 def completeness(store: Store, datasets: list[str], calendar: pd.DatetimeIndex, lookback: int = 60) -> list[dict]:
     out = []
     names = {**DATASET_NAMES, **({"insider": "內部人買賣"} if store.market == "us" else {})}
     events = EVENT_DATASETS | ({"insider"} if store.market == "us" else set())
+    core = CORE.get(store.market, {"price"})
     recent = calendar[-lookback:]
     for name in datasets:
         df = store.load(name)
         if df.empty:
-            out.append(dict(name=f"{names.get(name, name)}：資料完整度", ok=False, level="warn", detail="尚無資料"))
+            out.append(dict(name=f"{names.get(name, name)}：資料完整度", ok=False, level="warn", detail="尚無資料", core=name in core))
             continue
         d = pd.to_datetime(df["date"])
         d = d[d <= calendar[-1] + pd.Timedelta(days=7)]          # typing errors in filings can carry dates years ahead
@@ -52,14 +57,15 @@ def completeness(store: Store, datasets: list[str], calendar: pd.DatetimeIndex, 
             ok = max_lag is not None and lag <= max_lag
             out.append(dict(name=f"{names.get(name, name)}：資料完整度", ok=ok, lag_days=lag,
                             detail=f"最新 {last}" + (f"（此資料約每 {max_lag} 天內更新一次，屬正常）" if ok
-                                                    else f"；近 {lookback} 個交易日沒有資料")))
+                                                    else f"；近 {lookback} 個交易日沒有資料"), core=name in core))
             continue
         med = counts.median()
         event = name in events
         thin = counts[counts < med * 0.7] if not event else counts.iloc[:0]
         dense = len(counts) >= len(recent) * 0.5 and max_lag is None and not event   # daily dataset published without delay
         missing = [x for x in recent if x not in counts.index and x.date() <= last] if dense else []
-        ok = len(thin) == 0 and len(missing) <= 2 and (max_lag is None or lag <= max_lag) and \
+        # a couple of thin days long ago do no harm; one in the last week does
+        ok = len(thin) <= 2 and not len(thin.index.intersection(recent[-5:])) and len(missing) <= 3 and (max_lag is None or lag <= max_lag) and \
             (max_lag is not None or event or lag <= 4)
         parts = [f"最新 {last}", f"每日筆數中位數 {int(med)}" if not event else f"近 {lookback} 日 {int(counts.sum())} 筆事件"]
         if max_lag is not None:
@@ -68,7 +74,7 @@ def completeness(store: Store, datasets: list[str], calendar: pd.DatetimeIndex, 
             parts.append(f"筆數偏少的日期 {', '.join(str(x.date()) for x in thin.index[-3:])}")
         if missing:
             parts.append(f"缺 {len(missing)} 個交易日（如 {missing[-1].date()}）")
-        out.append(dict(name=f"{names.get(name, name)}：資料完整度", ok=ok, detail="；".join(parts), lag_days=lag))
+        out.append(dict(name=f"{names.get(name, name)}：資料完整度", ok=ok, detail="；".join(parts), lag_days=lag, core=name in core))
     return out
 
 
