@@ -405,14 +405,21 @@ def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
     return g.rename(columns={"CUSIP": "cusip"})
 
 
+def cusip_codes(ftd: pd.DataFrame, codes: pd.Index) -> pd.Series:
+    """CUSIP -> ticker from the fails-to-deliver files: the last ticker used for it that we have prices for. (The very last
+    one can be a temporary symbol; taking it would drop the company from the whole history.)"""
+    m = ftd.dropna(subset=["cusip", "code"])
+    m = m[m["code"].isin(codes)]
+    return m.assign(cusip=m["cusip"].str.upper().str.zfill(9)).sort_values("date").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
+
+
 def f13_factors(f13: pd.DataFrame, ftd: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> dict:
     """What the institutions did in the last reported quarter, usable from 47 days after the quarter end.
       f13_breadth_chg  share of all managers that hold the stock, change in percentage points
       f13_act_chg      the same among concentrated managers (5-100 stocks, US$100m or more)
       f13_top_chg      share of concentrated managers with the stock among their ten biggest positions, change
       f13_w_chg        its average weight in the concentrated managers' portfolios, change in basis points"""
-    m = ftd.dropna(subset=["cusip", "code"])
-    m = m.assign(cusip=m["cusip"].str.upper().str.zfill(9)).sort_values("date").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
+    m = cusip_codes(ftd, codes)
     g = f13.assign(code=f13["cusip"].map(m), date=pd.to_datetime(f13["date"])).dropna(subset=["code"])
     g = g[g["code"].isin(codes)]
     if g.empty:
@@ -700,8 +707,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["insider_buyers_90"] = rsum(since_start(W(ins, "ins_buyers").fillna(0), ins), 63, 0)
     # 13F institutional ownership (quarterly, CUSIP -> ticker via FTD map)
     if not f13.empty and not ftd.empty:
-        cmap = ftd.dropna(subset=["cusip", "code"]).sort_values("date").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
-        q = f13.assign(code=f13["cusip"].map(cmap)).dropna(subset=["code"])
+        q = f13.assign(code=f13["cusip"].map(cusip_codes(ftd, codes))).dropna(subset=["code"])
         q = q.groupby(["date", "code"]).agg(inst_shares=("inst_shares", "sum"), n_mgr=("n_mgr", "sum")).reset_index()
         q = today_shares(q.sort_values("date"), "inst_shares", k)
         lag = 70  # 13F appears ~45 days after quarter end; ffill a full quarter

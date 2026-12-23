@@ -133,45 +133,7 @@ def study(market: str, *args) -> None:
     run.cmd_study(type("A", (), {"market": market})())
 
 
-def layout(market: str, *args) -> None:
-    """Structure of a source whose format is not known yet, saved to the private repo (the log only has counts)."""
-    import datetime as dt
-    import io
-    import json
-    import re
-    from pathlib import Path as P
-
-    from .common import http_bytes, http_get
-    out = {}
-    if market == "jp":
-        page = "https://www.jpx.co.jp/markets/statistics-equities/investor-type/index.html"
-        html = http_get(page, retries=2).text
-        link = next(h for h in re.findall(r'href="([^"]+\.xlsx)"', html) if "stock_1_w_20" in h)
-        b = http_bytes("https://www.jpx.co.jp" + link if link.startswith("/") else link, retries=2)
-        for nm, raw in pd.read_excel(io.BytesIO(b), sheet_name=None, header=None).items():
-            out[nm] = raw.head(90).astype(str).values.tolist()
-            log.info("sheet: %d rows x %d columns", *raw.shape)
-        out["links"] = re.findall(r'href="([^"]+)"', html)
-    if market == "hk":
-        for back in (1, 2, 8, 15, 30, 60, 120):
-            d = dt.date.today() - dt.timedelta(days=back)
-            while d.weekday() > 4:
-                d -= dt.timedelta(days=1)
-            try:
-                t = http_get(f"https://www.hkex.com.hk/eng/stat/smstat/dayquot/d{d:%y%m%d}e.htm", retries=1).text
-                t = re.sub(r"<[^>]+>", "", t)
-                i = [m.start() for m in re.finditer("SHORT SELLING TURNOVER", t)]
-                out[str(d)] = {"len": len(t), "at": i, "text": [t[j:j + 1800] for j in i[-3:]]}
-                log.info("%s: %d characters, %d sections", d, len(t), len(i))
-            except Exception as e:
-                out[str(d)] = type(e).__name__
-                log.info("%s: %s", d, type(e).__name__)
-    p = P("dist/_research") / f"layout_{market}.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(out, ensure_ascii=False))
-
-
-TASKS = {"layout": layout, "study": study, "fill": fill, "inst": inst, "f13": f13, "ftd": ftd}
+TASKS = {"study": study, "fill": fill, "inst": inst, "f13": f13, "ftd": ftd}
 
 
 def main() -> None:
