@@ -68,12 +68,12 @@ class Store:
     def _assets(self) -> dict[str, str] | None:
         """File name -> version in the release; None when there is no release yet. Any other problem raises:
         taking an error for an empty store would end in history being overwritten."""
-        r = _gh("release", "view", self.tag, "--json", "assets", check=False)
+        r = _gh("api", f"repos/{os.environ.get('GH_REPO', '')}/releases/tags/{self.tag}", check=False)
         if r.returncode:
-            if "not found" in (r.stderr or "").lower():
+            if "HTTP 404" in (r.stderr or ""):
                 return None
             raise RuntimeError(f"cannot read {self.tag}: {(r.stderr or '').strip()[:300]}")
-        return {x["name"]: f'{x["size"]} {x["updatedAt"]}' for x in json.loads(r.stdout)["assets"]}
+        return {x["name"]: f'{x["size"]} {x["updated_at"]}' for x in json.loads(r.stdout)["assets"]}
 
     def _ensure(self) -> dict[str, str]:
         have = self._assets()

@@ -22,14 +22,14 @@ class FakeRelease:
     def __call__(self, args):
         out = lambda code=0, text="", err="": subprocess.CompletedProcess(args, code, text, err)
         self.calls.append(args[:2])
-        if args[0] == "api":
+        if args[1] == "rate_limit":
             return out(text="0\n")
         if self.fail:
             return out(1, err=self.fail.pop(0))
-        if args[1] == "view":
+        if args[0] == "api":
             if not self.exists:
-                return out(1, err="release not found")
-            return out(text=json.dumps({"assets": [{"name": p.name, "size": p.stat().st_size, "updatedAt": self.ver[p.name]} for p in self.dir.iterdir()]}))
+                return out(1, err="gh: Not Found (HTTP 404)")
+            return out(text=json.dumps({"assets": [{"name": p.name, "size": p.stat().st_size, "updated_at": self.ver[p.name]} for p in self.dir.iterdir()]}))
         if args[1] == "create":
             self.exists = True
         if args[1] == "download":
