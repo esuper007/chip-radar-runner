@@ -107,13 +107,13 @@ SLIP_TIERS = {"tw": ((100e6, 0.001), (30e6, 0.0015), (0, 0.003))}
 
 
 # ---------------------------------------------------------------- facts, gates, totals
-def facts(ctx: S.Ctx) -> dict[str, np.ndarray]:
+def facts(ctx: S.Ctx, gates: dict | None = None) -> dict[str, np.ndarray]:
     """Raw values (days x codes) of every input used by the market's gates."""
     fs, R = ctx.fs, ctx.fs.raw
     px = np.where(np.isfinite(ctx.px), ctx.px, np.nan)
     out = {}
     with np.errstate(all="ignore"):
-        for g in GATES[ctx.market].values():
+        for g in (gates or GATES[ctx.market]).values():
             for i in g.inputs:
                 if i.key == "x_high":
                     out[i.key] = ((px / R["high250"].values - 1) * 100).astype("float32")
@@ -143,9 +143,9 @@ def context(fs, bench) -> S.Ctx:
     return ctx
 
 
-def gate_percentiles(ctx: S.Ctx, V: dict) -> dict[str, np.ndarray]:
+def gate_percentiles(ctx: S.Ctx, V: dict, gates: dict | None = None) -> dict[str, np.ndarray]:
     out = {}
-    for k, g in GATES[ctx.market].items():
+    for k, g in (gates or GATES[ctx.market]).items():
         parts = []
         for i in g.inputs:
             if i.key not in V:
@@ -191,9 +191,13 @@ def phases(market: str, freq: str) -> list:
 
 
 def keep_mask(ctx: S.Ctx, r: np.ndarray, sched: np.ndarray, keep: float = KEEP, exit_: float | None = EXIT) -> np.ndarray:
-    """Which holdings survive each day: best 15% on adjustment days, better than 40% on the others. A stock that did not
-    trade that day has no rank and is left alone."""
-    z = np.where(np.isfinite(r), r, np.where(np.isfinite(ctx.px), 0.0, 1.0))
+    """Which holdings survive each day: best 15% on adjustment days, better than 40% on the others. A stock halted that
+    day has no rank and is left alone; one that never trades again (delisted, merged) is closed at its last price."""
+    traded = np.isfinite(ctx.px)
+    T = len(traded)
+    last = np.where(traded.any(axis=0), T - 1 - np.argmax(traded[::-1], axis=0), -1)
+    gone = (np.arange(T)[:, None] > last[None, :]) & (last < T - 60)[None, :]
+    z = np.where(np.isfinite(r), r, np.where(traded | gone, 0.0, 1.0))
     k = np.ones_like(ctx.ok) if exit_ is None else z >= exit_
     k[sched] = z[sched] >= keep
     return k

@@ -39,6 +39,14 @@ EXTRA_LABELS = {"x_high": "距一年高點", "x_cost": "高於一年平均成本
                 "f13_top_chg": "列入前十大持股的家數變化", "f13_breadth_chg": "全部機構持有家數變化", "f13_act_share": "集中型經理人持有比例",
                 "turnover_20": "週轉率"}
 
+# gates that were considered and left out; the yearly re-choice (walk) may still pick them
+MORE = {
+    "tw": {"retail": G.Gate("散戶沒擠進來", "", (G.Inp("margin_use", -1, "融資使用率", "%", 1, ""),))},
+    "us": {"short": G.Gate("空方沒盯上", "", (G.Inp("ftd_pct_20", -1, "", "", 1, ""), G.Inp("short_vol_ratio_20", -1, "", "", 1, ""))),
+           "insider": G.Gate("內部人買進", "", (G.Inp("insider_buyers_90", 1, "", "", 1, "", zero=True),)), "calm": G.Gate("走勢平穩", "", (G.CALM,))},
+    "cn": {},
+}
+
 
 def _perf(ctx, sims, nav, s0, split, freq):
     return G.result(ctx, sims, nav, s0, split, freq, detail=False)
@@ -156,10 +164,12 @@ def _overlay(ctx, nav, s0, want):
 def walk(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> dict:
     """Every January: take the combination of gates with the best result so far (by return, and by return per unit of
     risk), use it for that year. This is the honest answer to 'would you have picked these gates in time?'"""
-    ks = [k for k in G.GATES[ctx.market] if k in Gp]
+    more = G.gate_percentiles(ctx, G.facts(ctx, MORE[ctx.market]), MORE[ctx.market]) if MORE[ctx.market] else {}
+    Gp = {**Gp, **more}
+    ks = [k for k in list(G.GATES[ctx.market]) + list(more) if k in Gp]
     T, yr = len(ctx.cal), ctx.cal.year.values
     navs = {}
-    for n in range(2 if len(ks) > 2 else 1, len(ks) + 1):
+    for n in range(2, len(ks) + 1):
         for sub in itertools.combinations(ks, n):
             t = G.total(ctx, Gp, sub, V)
             sims, nav, s0 = G.run(ctx, t, G.all_pass(ctx, Gp, sub), "M", slip=slip)
@@ -186,6 +196,7 @@ def walk(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> dict:
     out["rule"] = {k: round(p[k], 4) for k in ("ann", "mdd", "sharpe") if p.get(k) is not None}
     full = [S.perf(ctx, n, s0, T - 1) for n in navs.values()]
     out["median"] = round(float(np.median([p["ann"] for p in full])), 4)
+    out["names"] = {k: (G.GATES[ctx.market].get(k) or MORE[ctx.market][k]).name for k in ks}
     return out
 
 
