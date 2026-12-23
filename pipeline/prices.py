@@ -98,7 +98,10 @@ def update(store: Store, symbols: dict[str, str], years_back: int = 12, last_day
     if old:
         recent = done(download(old, today - dt.timedelta(days=10), splits=sp))
         if last_day is not None and not recent.empty:
-            recent = pd.concat([recent, last_closes(old, recent, last_day)], ignore_index=True)
+            extra = last_closes(old, recent, last_day)
+            if not extra.empty:
+                extra["date"] = pd.to_datetime(extra["date"]).astype(recent["date"].dtype)
+                recent = pd.concat([recent, extra], ignore_index=True)
         store.append("price", recent)
         # Dividends/splits change the whole adjusted history: rescale stored prices
         # when the overlapping day moved (cheap fix, avoids full re-download).
