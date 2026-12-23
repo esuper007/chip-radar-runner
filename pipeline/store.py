@@ -34,6 +34,7 @@ class Store:
         self.new_rows: dict[Path, list[pd.DataFrame]] = {}   # rows written by THIS job, per file
         self.replaced: set[Path] = set()                     # files rewritten wholesale (e.g. price rescale)
         self._cache: dict[str, pd.DataFrame] = {}
+        self.only: set | None = None                         # research: load just these codes (saves memory)
 
     # ---------- sync with GitHub Release ----------
     def pull(self) -> None:
@@ -135,10 +136,13 @@ class Store:
             files = sorted(glob.glob(str(self.dir / f"{dataset}_*.parquet")))
             if not files:
                 return pd.DataFrame()
-            self._cache[dataset] = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+            parts = [pd.read_parquet(f) for f in files]
+            if self.only is not None and "code" in parts[0].columns and dataset not in ("bench", "taifex"):
+                parts = [d[d["code"].isin(self.only)] for d in parts]
+            self._cache[dataset] = pd.concat(parts, ignore_index=True)
         df = self._cache[dataset]
-        if since is not None and not df.empty:
-            df = df[df["date"] >= pd.Timestamp(since)]
+        if since is not None and not df.empty and df["date"].min() < pd.Timestamp(since):
+            df = df[df["date"] >= pd.Timestamp(since)]           # only copy when there is something to cut
         return df
 
     def dates(self, dataset: str) -> set[dt.date]:
@@ -146,33 +150,6 @@ class Store:
         if df.empty:
             return set()
         return set(pd.to_datetime(df["date"].unique()).date)
-
-    # ---------- trained models (one pickle per market, replaced weekly) ----------
-    def save_models(self, bundle) -> None:
-        import pickle
-        p = self.dir / "models.pkl"
-        with open(p, "wb") as f:
-            pickle.dump(bundle, f, protocol=pickle.HIGHEST_PROTOCOL)
-        log.info("saved models (%.1f MB)", p.stat().st_size / 1e6)
-        if IN_CI:
-            if _gh("release", "view", self.tag, check=False).returncode != 0:
-                _gh("release", "create", self.tag, "--title", f"Data store: {self.market}",
-                    "--notes", "Auto-managed history store. Do not edit by hand.", "--latest=false")
-            _gh("release", "upload", self.tag, str(p), "--clobber")
-
-    def load_models(self):
-        import pickle
-        p = self.dir / "models.pkl"
-        if IN_CI and not p.exists():
-            _gh("release", "download", self.tag, "-D", str(self.dir), "--clobber", "-p", "models.pkl", check=False)
-        if not p.exists():
-            return None
-        try:
-            with open(p, "rb") as f:
-                return pickle.load(f)
-        except Exception as e:
-            log.warning("could not load saved models: %s", e)
-            return None
 
     def save_meta(self, name: str, obj) -> None:
         """Small JSON state kept next to the data (e.g. optimized parameters); uploaded right away."""

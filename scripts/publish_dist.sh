@@ -17,9 +17,11 @@ for attempt in 1 2 3 4 5 6; do
     git -C "$W" init -q -b dist
     LEASE="refs/heads/dist:"
   fi
-  rm -rf "$W/$M"; mkdir -p "$W/$M" "$W/_logs"
+  [ "$M" = _research ] || rm -rf "$W/$M"      # research tasks add their files, they do not replace each other's
+  mkdir -p "$W/$M" "$W/_logs"
   cp -r "$SRC/$M/." "$W/$M/"
-  for f in "$SRC"/_logs/"$M".log "$SRC"/_logs/"$M"-model.log; do [ -f "$f" ] && cp "$f" "$W/_logs/"; done
+  rm -f "$W/_logs/$M-model.log"
+  for f in "$SRC"/_logs/"$M".log "$SRC"/_logs/"$M"-study.log; do [ -f "$f" ] && cp "$f" "$W/_logs/"; done
   cd "$W"
   date -u +"%Y-%m-%dT%H:%M:%SZ" > updated_at.txt
   git config user.name "chip-radar-bot"

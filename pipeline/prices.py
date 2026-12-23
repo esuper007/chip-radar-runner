@@ -111,6 +111,47 @@ def update(store: Store, symbols: dict[str, str], years_back: int = 12, last_day
         _save_splits(store, sp)
 
 
+# The fund an investor could simply buy instead (total return: Yahoo's adjusted close includes dividends).
+BENCH = {"tw": ("0050", "0050.TW", "元大台灣50"), "us": ("SPY", "SPY", "S&P 500 ETF"),
+         "cn": ("510300", "510300.SS", "滬深300 ETF"), "hk": ("2800", "2800.HK", "盈富基金"),
+         "jp": ("1306", "1306.T", "TOPIX ETF")}
+
+
+def update_bench(store: Store, years_back: int = 14) -> None:
+    """Whole history every time: one symbol, and dividends change the entire adjusted series."""
+    code, sym, _ = BENCH[store.market]
+    today = dt.date.today()
+    df = download({code: sym}, today.replace(year=today.year - years_back, day=1))
+    if df.empty:
+        log.warning("benchmark %s: no data", code)
+        return
+    df = df.sort_values("date").drop_duplicates("date", keep="last")
+    jump = df["adj_close"].pct_change().abs()
+    old = store.load("bench")
+    if not old.empty and len(df) < 0.9 * len(old):
+        log.warning("benchmark %s: only %d rows (had %d), keeping the stored series", code, len(df), len(old))
+        return
+    log.info("benchmark %s: %d days, %d daily moves above 15%%", code, len(df), int((jump > 0.15).sum()))
+    store.rewrite("bench", df[["date", "code", "adj_close"]])
+
+
+def fund_series(symbols: list[str], years_back: int = 13) -> dict[str, pd.Series]:
+    """Total-return history of a few funds (comparison only, not stored)."""
+    today = dt.date.today()
+    try:
+        df = download({s: s for s in symbols}, today.replace(year=today.year - years_back, day=1))
+    except Exception as e:
+        log.warning("fund prices: %s", type(e).__name__)
+        return {}
+    return {c: g.assign(date=pd.to_datetime(g["date"])).set_index("date")["adj_close"].sort_index() for c, g in df.groupby("code")}
+
+
+def bench_series(store: Store) -> pd.Series | None:
+    df = store.load("bench")
+    if df.empty:
+        return None
+    s = df.assign(date=pd.to_datetime(df["date"])).set_index("date")["adj_close"].sort_index()
+    return s[~s.index.duplicated(keep="last")]
 def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date, workers: int = 8,
                 budget: float = 900) -> pd.DataFrame:
     """Closes of the last session that Yahoo's daily bars do not have yet.
@@ -180,6 +221,19 @@ def covered_day(df: pd.DataFrame, cut: dt.date, share: float = 0.6) -> dt.date:
     return good.index[-1].date()
 
 
+def real_sessions(df: pd.DataFrame, share: float = 0.5) -> pd.DataFrame:
+    """Drop the days on which only a few stocks have a price: a holiday with a stray quote is not a session, and on a
+    day the source lost almost everything a list would be built from the few stocks left."""
+    d = pd.to_datetime(df["date"])
+    n = d.value_counts().sort_index()
+    usual = n.rolling(41, center=True, min_periods=5).median()
+    thin = n.index[(n < share * usual).values]
+    if len(thin):
+        log.warning("%d days with prices for only a few stocks are ignored", len(thin))
+        df = df[~d.isin(thin)]
+    return df
+
+
 def _save_splits(store: Store, rows: list) -> None:
     if rows:
         df = pd.DataFrame(rows)
@@ -216,21 +270,44 @@ def _rescale(store: Store, have: pd.DataFrame, recent: pd.DataFrame) -> None:
     store._cache.pop("price", None)
 
 
+def later_splits(cal: pd.DatetimeIndex, codes: pd.Index, splits: pd.DataFrame | None) -> pd.DataFrame | None:
+    """Product of every split ratio that comes AFTER each day (date x code), None when there are no splits.
+    as-traded price = split-adjusted price x this; a share count of that day x this = today's share basis."""
+    if splits is None or splits.empty:
+        return None
+    s = splits.copy()
+    s["date"] = pd.to_datetime(s["date"])
+    s = s[s["code"].isin(codes) & (s["ratio"] > 0)]
+    if s.empty:
+        return None
+    lr = np.zeros((len(cal), len(codes)))
+    col = {c: j for j, c in enumerate(codes)}
+    pos = cal.searchsorted(s["date"].values)                   # first trading day on/after the split date
+    for p, c, r in zip(pos, s["code"], s["ratio"]):
+        if p < len(cal):
+            lr[p, col[c]] += np.log(r)
+    later = lr[::-1].cumsum(axis=0)[::-1] - lr                 # splits strictly after each day
+    return pd.DataFrame(np.exp(later), index=cal, columns=codes)
+
+
 def traded_close(close: pd.DataFrame, splits: pd.DataFrame | None) -> pd.DataFrame:
     """The price a stock actually traded at on each day: Yahoo's split-adjusted close times every split
     that happened later (a 1-for-10 reverse split has ratio 0.1, so earlier prices come back down).
     Without this, a stock that later did reverse splits looks expensive in the past - a look-ahead."""
-    if splits is None or splits.empty:
-        return close
-    s = splits.copy()
-    s["date"] = pd.to_datetime(s["date"])
-    s = s[s["code"].isin(close.columns) & (s["ratio"] > 0)]
-    if s.empty:
-        return close
-    lr = pd.DataFrame(0.0, index=close.index, columns=close.columns)
-    pos = close.index.searchsorted(s["date"].values)          # first trading day on/after the split date
-    for p, c, r in zip(pos, s["code"], s["ratio"]):
-        if p < len(close.index):
-            lr.iat[p, lr.columns.get_loc(c)] += np.log(r)
-    later = lr[::-1].cumsum()[::-1] - lr                       # splits strictly after each day
-    return close * np.exp(later)
+    k = later_splits(close.index, close.columns, splits)
+    return close if k is None else close * k
+
+
+def today_shares(df: pd.DataFrame, col: str, k: pd.DataFrame | None) -> pd.DataFrame:
+    """Restate share counts reported on `date` (short interest, fails, shares outstanding) in today's share basis,
+    so they can be compared with Yahoo's split-adjusted volume. Without it a stock that split later looks lightly
+    shorted in the past, and one that later did a reverse split looks heavily shorted - both are look-aheads."""
+    if k is None or df is None or df.empty:
+        return df
+    d = pd.to_datetime(df["date"])
+    i = np.clip(k.index.searchsorted(d.values, side="right") - 1, 0, len(k.index) - 1)
+    j = k.columns.get_indexer(df["code"])
+    v = np.where(j >= 0, k.values[i, np.maximum(j, 0)], 1.0)
+    out = df.copy()
+    out[col] = out[col].astype("float64") * v
+    return out

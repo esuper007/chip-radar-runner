@@ -8,7 +8,7 @@ Datasets:
   insider    SEC Form 4 open-market buys (P) / sells (S), aggregated per ticker/day daily
   activist   SEC SC 13D / 13G filings per subject company                          daily
   ftd        SEC fails-to-deliver (also gives CUSIP->ticker map)                  semi-monthly
-  inst13f    SEC Form 13F holdings aggregated per CUSIP (shares, #managers)        quarterly
+  f13        SEC Form 13F holdings aggregated per CUSIP (shares, #managers)        quarterly
   funds      tickers that are funds, excluded from the stock universe:              monthly
              CIKs filing N-CSR / N-CSRS / N-CEN / NPORT-P (closed-end funds, ETFs, other
              registered investment companies) + Nasdaq Trader symbol directory ETF flag
@@ -21,9 +21,10 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 
+import numpy as np
 import pandas as pd
 
-from ..common import http_bytes, http_get, http_json, log, num, weekdays, ymd
+from ..common import http_bytes, http_get, http_json, log, num, ymd
 from ..store import Store
 
 MARKET = "us"
@@ -59,6 +60,31 @@ def fetch_shares() -> pd.DataFrame:
     df = pd.concat(frames)
     df = df.sort_values("end").drop_duplicates("cik", keep="last")
     return df[["cik", "val", "end"]].rename(columns={"val": "shares"})
+
+
+def fetch_shares_history(start_year: int = 2013) -> pd.DataFrame:
+    """Cover-page shares outstanding of every 10-Q / 10-K quarter: what each company reported at the time."""
+    today, frames = dt.date.today(), []
+    for y in range(start_year, today.year + 1):
+        for q in range(1, 5):
+            if (y, q) >= (today.year, (today.month - 1) // 3 + 1):
+                break
+            try:
+                j = http_json(f"https://data.sec.gov/api/xbrl/frames/dei/EntityCommonStockSharesOutstanding/shares/CY{y}Q{q}I.json",
+                              retries=2)
+                frames.append(pd.DataFrame(j["data"])[["cik", "end", "val"]])
+            except Exception as e:
+                log.warning("shares frame CY%dQ%dI: %s", y, q, type(e).__name__)
+    if not frames:
+        return pd.DataFrame()
+    df = pd.concat(frames, ignore_index=True).rename(columns={"val": "shares"})
+    df["date"] = pd.to_datetime(df["end"], errors="coerce")
+    df = df[(df["shares"] > 0) & df["date"].notna()].drop_duplicates(["date", "cik"], keep="last")
+    log.info("shares history: %d company-quarters", len(df))
+    return df[["date", "cik", "shares"]]
+
+
+SHARES_LAG = 10           # the cover-page date is a few days before the filing reaches the public
 
 
 # N-2 is left out on purpose: business development companies (e.g. ARCC) file it but report like
@@ -227,7 +253,6 @@ def _form4_rows(path: str) -> list[dict]:
             continue
         sh = num(t.findtext("transactionAmounts/transactionShares/value")) or 0
         px = num(t.findtext("transactionAmounts/transactionPricePerShare/value")) or 0
-        plan = (t.findtext("transactionCoding/equitySwapInvolved") or "")  # placeholder field
         out.append(dict(code=sym, owner=owner, buy=code == "P", shares=sh, value=sh * px, officer=is_officer))
     return out
 
@@ -263,9 +288,23 @@ def fetch_filings(d: dt.date, max_form4: int = 4000) -> dict[str, pd.DataFrame]:
 
 
 # ---------------------------------------------------------------- FTD & 13F
+_ftd_links: dict = {}
+
+
 def fetch_ftd(year: int, month: int, half: str) -> pd.DataFrame:
+    url = f"{SEC}/files/data/fails-deliver-data/cnsfails{year}{month:02d}{half}.zip"
+    if (year, month) < (2017, 7):                    # the older files sit in other folders: use the page's own links
+        if not _ftd_links:
+            try:
+                page = http_get(f"{SEC}/data-research/sec-markets-data/fails-deliver-data").text
+                for l in re.findall(r'href="([^"]*cnsfails\d{6}[ab][^"]*\.zip)"', page, re.I):
+                    _ftd_links[re.search(r"cnsfails(\d{6}[ab])", l, re.I).group(1).lower()] = l if l.startswith("http") else SEC + l
+                log.info("fails-to-deliver page: %d files listed", len(_ftd_links))
+            except Exception as e:
+                log.warning("fails-to-deliver page: %s", type(e).__name__)
+        url = _ftd_links.get(f"{year}{month:02d}{half}", url)
     try:
-        b = http_bytes(f"{SEC}/files/data/fails-deliver-data/cnsfails{year}{month:02d}{half}.zip", retries=2)
+        b = http_bytes(url, retries=2)
     except Exception:
         return pd.DataFrame()
     z = zipfile.ZipFile(io.BytesIO(b))
@@ -300,40 +339,111 @@ def _available(df: pd.DataFrame, kind: str) -> pd.DataFrame:
     return df
 
 
-def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
-    """SEC Form 13F data set -> shares held per CUSIP + number of managers, for one report quarter.
-
-    SEC packages 13F filings by filing window: Q1 reports are filed Mar-May, Q2 Jun-Aug,
-    Q3 Sep-Nov, Q4 Dec-Feb of the next year.
-    """
-    start = {1: f"01mar{year}", 2: f"01jun{year}", 3: f"01sep{year}", 4: f"01dec{year}"}[quarter]
+def _13f_link(year: int, quarter: int) -> str | None:
+    """Download address of the data set that holds the reports for one quarter end. SEC packs 13F filings by the
+    window they were filed in: calendar quarters until 2023 (2023q4 = filed Oct-Dec = Q3 reports), then
+    Jan-Feb 2024, and since March 2024 Mar-May (Q1 reports), Jun-Aug, Sep-Nov, Dec-Feb."""
     page = http_get(f"{SEC}/data-research/sec-markets-data/form-13f-data-sets").text
-    links = re.findall(r'href="([^"]+_form13f\.zip)"', page, re.I)
-    want = [l for l in links if start in l.lower()]
+    links = re.findall(r'href="([^"]+_form13f[^"]*\.zip)"', page, re.I)
+    ny, nq = (year, quarter + 1) if quarter < 4 else (year + 1, 1)
+    if (year, quarter) <= (2023, 3):
+        keys = [f"{ny}q{nq}_form13f"]
+    elif (year, quarter) == (2023, 4):
+        keys = ["01jan2024"]
+    else:
+        keys = [{1: f"01mar{year}", 2: f"01jun{year}", 3: f"01sep{year}", 4: f"01dec{year}"}[quarter]]
+    want = [l for l in links if any(k in l.lower() for k in keys)]
     if not want:
-        log.warning("13F data set for %dQ%d (window %s) not published yet", year, quarter, start)
+        return None
+    return want[0] if want[0].startswith("http") else SEC + want[0]
+
+
+# a "concentrated" manager runs a real stock-picking portfolio: 5-100 stocks and at least US$100m of them
+ACT_MIN, ACT_MAX, ACT_VALUE = 5, 100, 100e6
+
+
+def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
+    """One report quarter of SEC Form 13F -> per CUSIP: shares held, number of managers, and what the
+    concentrated managers do: n_act = how many hold it, n_top = how many have it among their 10 biggest
+    positions, w_act = sum of its weights in their portfolios. n_all / n_act_all = managers in total."""
+    url = _13f_link(year, quarter)
+    if url is None:
+        log.warning("13F data set for %dQ%d not published yet", year, quarter)
         return pd.DataFrame()
-    url = want[0] if want[0].startswith("http") else SEC + want[0]
     z = zipfile.ZipFile(io.BytesIO(http_bytes(url, timeout=900)))
     pick = lambda key: next(n for n in z.namelist() if key in n.upper())
     qend = (pd.Timestamp(year, 3 * quarter, 1) + pd.offsets.MonthEnd(0))
     sub = pd.read_csv(z.open(pick("SUBMISSION")), sep="\t", dtype=str,
-                      usecols=lambda c: c.upper() in ("ACCESSION_NUMBER", "PERIODOFREPORT"))
+                      usecols=lambda c: c.upper() in ("ACCESSION_NUMBER", "PERIODOFREPORT", "CIK", "FILING_DATE", "SUBMISSIONTYPE"))
     sub.columns = [c.upper() for c in sub.columns]
     sub = sub[pd.to_datetime(sub["PERIODOFREPORT"], format="%d-%b-%Y", errors="coerce") == qend]
+    if "FILING_DATE" in sub:                          # what was not filed within 60 days is not public in time
+        fd = pd.to_datetime(sub["FILING_DATE"], format="%d-%b-%Y", errors="coerce")
+        sub = sub[fd.isna() | (fd <= qend + pd.Timedelta(days=60))]
+    if {"CIK", "SUBMISSIONTYPE"} <= set(sub.columns):  # one report per manager: the original filing
+        sub = sub[sub["SUBMISSIONTYPE"].str.upper().str.startswith("13F-HR")]
+        sub = sub.assign(am=sub["SUBMISSIONTYPE"].str.contains("/A")).sort_values(["CIK", "am"]).drop_duplicates("CIK")
     it = pd.read_csv(z.open(pick("INFOTABLE")), sep="\t", dtype=str,
-                     usecols=lambda c: c.upper() in ("ACCESSION_NUMBER", "CUSIP", "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL"))
+                     usecols=lambda c: c.upper() in ("ACCESSION_NUMBER", "CUSIP", "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL", "VALUE"))
     it.columns = [c.upper() for c in it.columns]
     it = it[it["ACCESSION_NUMBER"].isin(sub["ACCESSION_NUMBER"])]
     it = it[(it["SSHPRNAMTTYPE"] == "SH") & it["PUTCALL"].isna()]
+    it["CUSIP"] = it["CUSIP"].str.upper().str.zfill(9)
     it["SSHPRNAMT"] = pd.to_numeric(it["SSHPRNAMT"], errors="coerce")
-    g = it.groupby("CUSIP").agg(inst_shares=("SSHPRNAMT", "sum"), n_mgr=("ACCESSION_NUMBER", "nunique")).reset_index()
-    g["date"] = qend
-    log.info("13F %dQ%d: %d filings, %d securities", year, quarter, sub["ACCESSION_NUMBER"].nunique(), len(g))
+    it["VALUE"] = pd.to_numeric(it["VALUE"], errors="coerce") * (1 if qend >= pd.Timestamp(2022, 12, 31) else 1000)
+    pos = it.groupby(["ACCESSION_NUMBER", "CUSIP"], as_index=False)[["SSHPRNAMT", "VALUE"]].sum()
+    g = pos.groupby("CUSIP").agg(inst_shares=("SSHPRNAMT", "sum"), n_mgr=("ACCESSION_NUMBER", "nunique"))
+    m = pos.groupby("ACCESSION_NUMBER")["VALUE"].agg(["size", "sum"])
+    act = m[m["size"].between(ACT_MIN, ACT_MAX) & (m["sum"] >= ACT_VALUE)]
+    p = pos[pos["ACCESSION_NUMBER"].isin(act.index)].copy()
+    p["w"] = p["VALUE"] / p["ACCESSION_NUMBER"].map(act["sum"])
+    p["top"] = p.groupby("ACCESSION_NUMBER")["VALUE"].rank(ascending=False, method="first") <= 10
+    a = p.groupby("CUSIP").agg(n_act=("w", "size"), n_top=("top", "sum"), w_act=("w", "sum"))
+    g = g.join(a).fillna({"n_act": 0, "n_top": 0, "w_act": 0}).reset_index()
+    g["n_all"], g["n_act_all"], g["date"] = len(m), len(act), qend
+    log.info("13F %dQ%d: %d managers (%d concentrated), %d securities", year, quarter, len(m), len(act), len(g))
     return g.rename(columns={"CUSIP": "cusip"})
 
 
-# ---------------------------------------------------------------- orchestration
+def cusip_codes(ftd: pd.DataFrame, codes: pd.Index) -> pd.Series:
+    """CUSIP -> ticker from the fails-to-deliver files: the last ticker used for it that we have prices for. (The very last
+    one can be a temporary symbol; taking it would drop the company from the whole history.)"""
+    m = ftd.dropna(subset=["cusip", "code"])
+    m = m[m["code"].isin(codes)]
+    return m.assign(cusip=m["cusip"].str.upper().str.zfill(9)).sort_values("date").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
+
+
+def f13_factors(f13: pd.DataFrame, ftd: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> dict:
+    """What the institutions did in the last reported quarter, usable from 47 days after the quarter end.
+      f13_breadth_chg  share of all managers that hold the stock, change in percentage points
+      f13_act_chg      the same among concentrated managers (5-100 stocks, US$100m or more)
+      f13_top_chg      share of concentrated managers with the stock among their ten biggest positions, change
+      f13_w_chg        its average weight in the concentrated managers' portfolios, change in basis points"""
+    m = cusip_codes(ftd, codes)
+    g = f13.assign(code=f13["cusip"].map(m), date=pd.to_datetime(f13["date"])).dropna(subset=["code"])
+    g = g[g["code"].isin(codes)]
+    if g.empty:
+        return {}
+    g = g.groupby(["date", "code"], as_index=False)[["n_mgr", "n_act", "n_top", "w_act", "n_all", "n_act_all"]].max()
+    qs = sorted(g["date"].unique())
+    P = lambda col: g.pivot(index="date", columns="code", values=col).reindex(index=qs, columns=codes).fillna(0.0)
+    n_all, n_act = (g.groupby("date")[c].max().reindex(qs) for c in ("n_all", "n_act_all"))
+    act, top, w, br = P("n_act").div(n_act, axis=0), P("n_top").div(n_act, axis=0), P("w_act").div(n_act, axis=0), P("n_mgr")
+    x = {"f13_breadth_chg": (br - br.shift(1)).div(n_all.shift(1), axis=0) * 100, "f13_act_chg": (act - act.shift(1)) * 100,
+         "f13_top_chg": (top - top.shift(1)) * 100, "f13_w_chg": (w - w.shift(1)) * 1e4, "f13_act_share": act * 100}
+    pos = cal.searchsorted(pd.DatetimeIndex(qs) + pd.Timedelta(days=47))
+    out = {}
+    for name, d in x.items():
+        a = np.full((len(cal), len(codes)), np.nan, "float32")
+        for i, p0 in enumerate(pos):
+            if i == 0 or p0 >= len(cal):
+                continue
+            p1 = min(pos[i + 1] if i + 1 < len(pos) else len(cal), p0 + 80)        # one quarter, plus a late data set
+            a[p0:p1] = d.values[i]
+        out[name] = pd.DataFrame(a, index=cal, columns=codes)
+    return out
+
+
 def update_day(store: Store, d: dt.date) -> dict:
     fl = store.load("_fetchlog")
     seen = set(zip(pd.to_datetime(fl["date"]).dt.date, fl["code"])) if not fl.empty else set()
@@ -366,6 +476,9 @@ def update_periodic(store: Store, d: dt.date, lookback_days: int = 45) -> None:
 
 
 def _periodic_universe(store: Store, d: dt.date, lookback_days: int) -> None:
+    hist = store.dates("shares_hist")
+    if not hist or (d - max(hist)).days > 100:          # one-time history, then once per quarter
+        store.append("shares_hist", fetch_shares_history(2013 if not hist else d.year - 1), keys=("date", "cik"))
     uni = fetch_universe()
     if not uni.empty:
         uni["date"] = pd.Timestamp(d)
@@ -400,13 +513,13 @@ def _periodic_ftd(store: Store, d: dt.date, lookback_days: int) -> None:
 
 
 def _periodic_13f(store: Store, d: dt.date, lookback_days: int) -> None:
-    have13 = store.dates("inst13f")
+    have13 = store.dates("f13")
     for k in range(1, 3):
         qd = pd.Timestamp(d) - pd.DateOffset(months=3 * k)
         qend = (qd + pd.offsets.QuarterEnd(0)).date()
         if qend not in have13:
             try:
-                store.append("inst13f", fetch_13f(qend.year, (qend.month - 1) // 3 + 1), keys=("date", "cusip"))
+                store.append("f13", fetch_13f(qend.year, (qend.month - 1) // 3 + 1), keys=("date", "cusip"))
             except Exception as e:
                 log.warning("13F %s: %s", qend, e)
 
@@ -458,9 +571,9 @@ def backfill_day(store: Store, d: dt.date) -> dict:
     if d.month in (3, 6, 9, 12) and d.day <= 7 and d.weekday() == 0:
         # filing window that closed ~3 months ago holds the previous quarter's 13F reports
         qend = (pd.Timestamp(d) - pd.DateOffset(months=3) + pd.offsets.QuarterEnd(0)).date()
-        if qend not in store.dates("inst13f"):
+        if qend not in store.dates("f13"):
             try:
-                store.append("inst13f", fetch_13f(qend.year, (qend.month - 1) // 3 + 1), keys=("date", "cusip"))
+                store.append("f13", fetch_13f(qend.year, (qend.month - 1) // 3 + 1), keys=("date", "cusip"))
             except Exception as e:
                 log.warning("13F %s: %s", qend, e)
     if d.month in (1, 4, 7, 10) and d.day <= 7 and d.weekday() == 0:
@@ -493,29 +606,55 @@ def symbols(store: Store) -> dict[str, str]:
     return {c: c.replace(".", "-") for c in u["code"] if c not in funds}
 
 
+KEEP_CAPS = re.compile(r"^[A-Z&]{1,3}$")
+WORDS = set("INC CO LTD THE NEW AIR OIL GAS ONE KEY BIO RED SUN SEA WAY LAB ICE CAR FOX CAP NET TOP BAY SKY ART PRO MAN DAY BIG ELI".split())
+
+
+def nice_name(s) -> str:
+    """'WATERS CORP /DE/' -> 'Waters Corp'. The SEC list writes many names in capitals and adds the state."""
+    s = re.sub(r"\s*[\\/]+\s*[A-Za-z]{2,3}\s*[\\/]*\s*$", "", str(s or "")).strip()
+    if not re.search(r"[A-Z]{4}", s) or re.search(r"[a-z]{3}", s):
+        return s
+
+    def word(w: str) -> str:
+        k = w.strip(".,()").upper()
+        if k in ("OF", "AND", "FOR"):
+            return w.lower()
+        if KEEP_CAPS.match(k) and k not in WORDS:
+            return w
+        w = "-".join(x[:1] + x[1:].lower() for x in w.split("-"))
+        w = re.sub(r"^(O'|Mc)([a-z])", lambda m: m.group(1) + m.group(2).upper(), w)
+        return w
+    return " ".join(word(w) for w in s.split())
+
+
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, wide
+    from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide
+    from ..prices import later_splits, today_shares
 
     s = pd.Timestamp(since)
     price = store.load("price", s)
     sv = store.load("shortvol", s)
     si = store.load("si", s)
     ins = store.load("insider", s)
-    act = store.load("activist", s)
     ftd = store.load("ftd", s)
-    # --- point-in-time: data only counts from the day it was actually public ---
-    si = _available(si, "si")
-    ftd_pub = _available(ftd, "ftd")      # ftd itself is kept for the CUSIP -> ticker map
-    ins = _available(ins, "insider")
-    f13 = store.load("inst13f", s)
+    f13 = store.load("f13", s)
     uni = store.load("universe")
-    shr = store.load("shares")
+    shr, shr_hist = store.load("shares"), store.load("shares_hist")
 
     cal = pd.DatetimeIndex(sorted(pd.to_datetime(price["date"].unique())))
     u = uni.sort_values("date").drop_duplicates("code", keep="last").set_index("code")
     funds = fund_codes(store)          # closed-end funds / ETFs are not stocks: keep them out entirely
     codes = pd.Index(sorted((set(price["code"].unique()) & set(u.index)) - funds), name="code")
+    # --- share counts restated in today's share basis (Yahoo's prices and volumes already are) ---
+    k = later_splits(cal, codes, store.load("splits"))
+    si = today_shares(si, "si", k)
+    ftd = today_shares(ftd, "fails", k)
+    # --- point-in-time: data only counts from the day it was actually public ---
+    si = _available(si, "si")
+    ftd_pub = _available(ftd, "ftd")      # ftd itself is kept for the CUSIP -> ticker map
+    ins = _available(ins, "insider")
     if funds:
         log.info("excluding %d fund/ETF tickers", len(funds & set(u.index)))
     W = lambda df, col, lim=0: wide(df, col, cal, codes, lim)
@@ -524,20 +663,29 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     vol = W(price, "volume")
     dollar_vol = W(price, "close") * vol
 
-    # shares outstanding: SEC cover-page figure per CIK -> ticker
+    # shares outstanding: what each company's own filings said at the time (SEC cover pages, CIK -> ticker);
+    # quarters without a filing on record fall back to the nearest known figure
     shares = pd.DataFrame(index=cal, columns=codes, dtype="float32")
     if not shr.empty:
         last = shr.sort_values("end").drop_duplicates("cik", keep="last").set_index("cik")["shares"]
         sh_map = u["cik"].map(last)
         shares = pd.DataFrame(sh_map.reindex(codes).values[None, :].repeat(len(cal), 0), index=cal,
                               columns=codes).astype("float32")
+    if not shr_hist.empty:
+        # a company can have several tickers (notes, preferred, warrants): its share count belongs to the one that trades most
+        main = dollar_vol.fillna(0).mean().rename("dv").to_frame().join(u["cik"]).dropna(subset=["cik"]).sort_values("dv", ascending=False)
+        one = main.reset_index().drop_duplicates("cik").set_index("cik")["code"]
+        h = shr_hist.assign(code=shr_hist["cik"].map(one)).dropna(subset=["code"])
+        h = today_shares(h, "shares", k)
+        h["date"] = pd.to_datetime(h["date"]) + pd.Timedelta(days=SHARES_LAG)
+        hw = W(h, "shares", 400).where(lambda x: x > 0)
+        shares = hw.where(hw.notna(), hw.bfill()).where(lambda x: x.notna(), shares)
     sh = shares.where(shares > 0)
 
     f: dict[str, pd.DataFrame] = {}
     # FINRA short volume ratio (off-exchange short selling share)
     shv, tot = W(sv, "short_vol"), W(sv, "total_vol")
     f["short_vol_ratio_20"] = rsum(shv, 20) / rsum(tot, 20).where(lambda x: x > 0) * 100
-    f["short_vol_ratio_chg"] = f["short_vol_ratio_20"] - f["short_vol_ratio_20"].shift(20)
     # short interest
     if not si.empty:
         si_w = W(si, "si", 15)
@@ -550,35 +698,27 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["ftd_pct_20"] = W(ftd_pub, "fails", 12) / sh * 100
     # insiders (90-day window)
     if not ins.empty:
-        bv = since_start(W(ins, "ins_buy_value").fillna(0), ins)
-        sv_ = since_start(W(ins, "ins_sell_value").fillna(0), ins)
         mcap = W(price, "close") * sh
+        # typing errors in the forms (a total in the price field) give values larger than the company: leave them out
+        real = lambda c: since_start(W(ins, c).fillna(0), ins).where(lambda x: (x <= mcap * 0.1) | (x == 0) | x.isna(), 0)
+        bv, sv_ = real("ins_buy_value"), real("ins_sell_value")
+        net = (bv - sv_).sum(axis=1)
         f["insider_net_buy_90"] = (rsum(bv, 63, 0) - rsum(sv_, 63, 0)) / mcap.where(mcap > 0) * 1e4
         f["insider_buyers_90"] = rsum(since_start(W(ins, "ins_buyers").fillna(0), ins), 63, 0)
-        f["insider_net_chg"] = f["insider_net_buy_90"] / 100  # in % of mcap, for signal flags
-    # activist 13D (subject company CIK -> ticker)
-    if not act.empty:
-        cik2t = u.reset_index().drop_duplicates("cik").set_index("cik")["code"]
-        a = act.assign(code=act["cik"].map(cik2t)).dropna(subset=["code"])
-        f["activist_13d_90"] = rsum(since_start(W(a, "n_13d").fillna(0), act), 63, 0)
     # 13F institutional ownership (quarterly, CUSIP -> ticker via FTD map)
     if not f13.empty and not ftd.empty:
-        cmap = ftd.dropna(subset=["cusip", "code"]).drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
-        q = f13.assign(code=f13["cusip"].map(cmap)).dropna(subset=["code"])
+        q = f13.assign(code=f13["cusip"].map(cusip_codes(ftd, codes))).dropna(subset=["code"])
         q = q.groupby(["date", "code"]).agg(inst_shares=("inst_shares", "sum"), n_mgr=("n_mgr", "sum")).reset_index()
-        q = q.sort_values("date")
-        q["n_mgr_chg"] = q.groupby("code")["n_mgr"].pct_change(fill_method=None) * 100
-        q["inst_sh_chg"] = q.groupby("code")["inst_shares"].pct_change(fill_method=None) * 100
+        q = today_shares(q.sort_values("date"), "inst_shares", k)
         lag = 70  # 13F appears ~45 days after quarter end; ffill a full quarter
         f["inst_own_pct"] = W(q, "inst_shares", lag).shift(32) / sh * 100
-        f["inst_own_chg_q"] = W(q, "inst_sh_chg", lag).shift(32)
-        f["inst_holders_chg_q"] = W(q, "n_mgr_chg", lag).shift(32)
+    if not f13.empty and not ftd.empty and "w_act" in f13:
+        f.update(f13_factors(f13, ftd, cal, codes))
     f.update(price_context(px, vol, shares))
 
     # the $3 floor uses the price the stock really traded at that day (Yahoo closes are split-adjusted,
     # so a stock that later did reverse splits would otherwise look expensive in the past)
-    from ..prices import traded_close
-    raw_close = traded_close(W(price, "close"), store.load("splits"))
+    raw_close = W(price, "close") if k is None else W(price, "close") * k
     liquid = (rsum(dollar_vol, 20) / 20 >= 2_000_000) & (raw_close >= 3)
     try:        # counts only: stock-days that passed the old (split-adjusted) floor but not the as-traded one
         old_liq = (rsum(dollar_vol, 20) / 20 >= 2_000_000) & (W(price, "close") >= 3)
@@ -587,40 +727,21 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     except Exception:
         pass
     meta = u.reindex(codes)[["name", "mkt"]].assign(industry="")
+    meta["name"] = meta["name"].map(nice_name, na_action="ignore")
     ms = {}
     if not sv.empty:
         g = sv.groupby("date")
         ms["全市場放空量比%"] = g["short_vol"].sum() / g["total_vol"].sum() * 100
     if not ins.empty:
-        g = ins.groupby("date")
-        ms["內部人淨買(百萬美元)"] = (g["ins_buy_value"].sum() - g["ins_sell_value"].sum()) / 1e6
+        ms["內部人淨買(百萬美元)"] = net / 1e6
 
-    spec = {
-        "inst": [("inst_own_chg_q", 1), ("inst_holders_chg_q", 1)],
-        "insider": [("insider_net_buy_90", 1), ("insider_buyers_90", 1)],
-        "short": [("short_interest_pct", -1), ("short_interest_chg", -1), ("short_interest_dtc", -1), ("short_vol_ratio_20", -1),
-                  ("short_vol_ratio_chg", -1), ("ftd_pct_20", -1)],
-        "holders": [("activist_13d_90", 1)],
-    }
-    weights = {"inst": 0.35, "insider": 0.25, "short": 0.3, "holders": 0.10}
-    series = ["short_interest_pct", "short_interest_dtc", "short_vol_ratio_20", "insider_net_buy_90",
-              "inst_own_pct", "ftd_pct_20"]
-    return FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
+    fs_.raw = trading_context(px, vol, W(price, "close"))
+    fs_.raw["mcap"] = (W(price, "close") * sh).astype("float32")
+    return fs_
 
 
-LABELS = {
-    "short_vol_ratio_20": "場外放空量比%(20日)", "short_vol_ratio_chg": "放空量比20日變化(pp)",
-    "short_interest_pct": "空單佔流通股%", "short_interest_chg": "空單半月變化%", "short_interest_dtc": "回補天數",
-    "ftd_pct_20": "交割失敗佔股本%(最近半月)", "insider_net_buy_90": "內部人90日淨買(市值bp)",
-    "insider_buyers_90": "內部人90日買進人次", "insider_net_chg": "內部人淨買(市值%)",
-    "activist_13d_90": "90日內13D申報數", "inst_own_pct": "13F機構持股%", "inst_own_chg_q": "13F機構持股季變化%",
-    "inst_holders_chg_q": "13F持有機構數季變化%", "ret_20": "20日漲跌%", "ret_60": "60日漲跌%",
-    "ret_250": "一年漲跌%", "vol_60": "年化波動%", "dist_52w_high": "距52週高點%", "turnover_20": "日均週轉率%",
-}
-KEY_FACTORS = ["inst_own_pct", "inst_own_chg_q", "inst_holders_chg_q", "insider_net_buy_90", "insider_buyers_90",
-               "short_interest_pct", "short_interest_chg", "short_interest_dtc", "short_vol_ratio_20",
-               "ftd_pct_20", "activist_13d_90", "ret_20", "ret_60", "ret_250"]
-FRESHNESS_DATASETS = ["price", "shortvol", "si", "insider", "activist", "ftd", "inst13f"]
+FRESHNESS_DATASETS = ["price", "f13", "si", "shortvol", "insider", "ftd"]
 
 
 SOURCES = {
@@ -628,9 +749,8 @@ SOURCES = {
     "shortvol": ("FINRA Reg SHO 每日放空量", True),
     "si": ("FINRA 空單餘額（半月）", True),
     "insider": ("SEC EDGAR Form 4／內部人交易資料集", True),
-    "activist": ("SEC EDGAR 13D/13G 申報索引", True),
     "ftd": ("SEC 交割失敗資料", True),
-    "inst13f": ("SEC Form 13F 資料集", True),
+    "f13": ("SEC Form 13F 資料集", True),
     "shares": ("SEC XBRL 流通股數", True),
     "funds": ("SEC EDGAR 基金申報索引（排除封閉式基金、ETF）＋Nasdaq Trader ETF 標記", True),
 }

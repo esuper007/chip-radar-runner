@@ -1,7 +1,6 @@
 """China A-shares (Shanghai + Shenzhen) via AKShare (East Money / exchange sites).
 
   margin   融资融券明细 per stock, daily (SSE + SZSE)            backfillable by date
-  flow     主力/超大单/大单/中单/小单 净流入 (today snapshot)        daily, accumulates
   lhb      龙虎榜 机构买卖每日统计                                   backfillable by range
   gdhs     股东户数 (latest disclosure per stock)                    periodic
   ggcg     高管/大股东 增减持                                        periodic (history included)
@@ -60,37 +59,6 @@ def fetch_margin(d: dt.date) -> pd.DataFrame:
     return df
 
 
-def fetch_flow(d: dt.date) -> pd.DataFrame:
-    try:
-        df = _ak().stock_individual_fund_flow_rank(indicator="今日")
-    except Exception as e:                       # East Money push2 often refuses overseas IPs
-        log.warning("em fund flow failed (%s); falling back to 10jqka", e)
-        t = _ak().stock_fund_flow_individual(symbol="即时")
-        log_fields_once("ths_flow", t.columns)
-        out = pd.DataFrame({"code": _norm_code(t[_pick(t, "代码")])})
-
-        def money(x):
-            x = str(x).replace(",", "")
-            mult = 1e8 if "亿" in x else 1e4 if "万" in x else 1.0
-            try:
-                return float(re.sub(r"[^\d.\-]", "", x)) * mult
-            except ValueError:
-                return None
-        out["flow_main"] = t[_pick(t, "净额")].map(money)
-        out = out[out["code"].fillna("").str.match(CODE_RE)]
-        out["date"] = pd.Timestamp(d)
-        return out
-    log_fields_once("fund_flow", df.columns)
-    out = pd.DataFrame({"code": _norm_code(df[_pick(df, "代码")])})
-    for key, nm in (("主力净流入-净额", "main"), ("超大单净流入-净额", "xl"), ("大单净流入-净额", "l"),
-                    ("中单净流入-净额", "m"), ("小单净流入-净额", "s"), ("主力净流入-净占比", "main_pct")):
-        c = _pick(df, key)
-        out[f"flow_{nm}"] = pd.to_numeric(df[c], errors="coerce") if c else None
-    out = out[out["code"].fillna("").str.match(CODE_RE)]
-    out["date"] = pd.Timestamp(d)
-    return out
-
-
 def fetch_lhb(start: dt.date, end: dt.date) -> pd.DataFrame:
     try:
         df = _ak().stock_lhb_jgmmtj_em(start_date=ymd(start), end_date=ymd(end))
@@ -107,22 +75,43 @@ def fetch_lhb(start: dt.date, end: dt.date) -> pd.DataFrame:
     return out.groupby(["date", "code"], as_index=False)["lhb_inst_net"].sum()
 
 
-def fetch_gdhs() -> pd.DataFrame:
-    df = _ak().stock_zh_a_gdhs(symbol="最新")
-    log_fields_once("gdhs", df.columns)
-    c_date = _pick(df, "统计截止日") or _pick(df, "截止日") or _pick(df, "日期")
+def _gdhs_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """date = the day the holders were counted; ann = the day the company published it."""
+    c_date = _pick(df, "统计截止日", "本次") or _pick(df, "统计截止日") or _pick(df, "截止日")
+    c_ann = _pick(df, "公告日")
     out = pd.DataFrame({"code": _norm_code(df[_pick(df, "代码")]),
                         "holders": pd.to_numeric(df[_pick(df, "股东户数", "本次")], errors="coerce"),
                         "holders_chg_pct": pd.to_numeric(df[_pick(df, "增减比例")], errors="coerce"),
-                        "date": pd.to_datetime(df[c_date], errors="coerce")})
+                        "date": pd.to_datetime(df[c_date], errors="coerce"),
+                        "ann": pd.to_datetime(df[c_ann], errors="coerce") if c_ann else pd.NaT})
     return out.dropna(subset=["date"])
+
+
+def fetch_gdhs() -> pd.DataFrame:
+    df = _ak().stock_zh_a_gdhs(symbol="最新")
+    log_fields_once("gdhs", df.columns)
+    return _gdhs_frame(df)
+
+
+def gdhs_public(gd: pd.DataFrame) -> pd.Series:
+    """The day a holder count became public: the announcement date when known, otherwise the legal deadline of the
+    report it belongs to (Q1 by 4/30, half-year by 8/31, Q3 by 10/31, annual by 4/30); other counts +20 days."""
+    d = pd.to_datetime(gd["date"])
+    late = d + pd.Timedelta(days=20)
+    y, md = d.dt.year, d.dt.month * 100 + d.dt.day
+    for key, add, mm, dd in ((331, 0, 4, 30), (630, 0, 8, 31), (930, 0, 10, 31), (1231, 1, 4, 30)):
+        hit = md == key
+        late = late.where(~hit, pd.to_datetime(dict(year=y + add, month=mm, day=dd)))
+    if "ann" in gd:
+        a = pd.to_datetime(gd["ann"])
+        late = a.where(a.notna() & (a >= d), late)
+    return late
 
 
 def fetch_ggcg() -> pd.DataFrame:
     df = _ak().stock_ggcg_em(symbol="全部")
     log_fields_once("ggcg", df.columns)
     c_dir = _pick(df, "增减")
-    c_qty = _pick(df, "变动数量") or _pick(df, "数量")
     c_date = _pick(df, "公告日") or _pick(df, "变动截止日") or _pick(df, "日期")
     c_pct = _pick(df, "占总股本比例") or _pick(df, "占流通股比例")
     out = pd.DataFrame({"code": _norm_code(df[_pick(df, "代码")]),
@@ -217,7 +206,7 @@ def daily(store: Store, d: dt.date) -> dict:
             m = fetch_margin(dd)
             store.append("margin", m)
             res[f"margin {dd}"] = len(m)
-    for name, fn in (("north", fetch_north), ("flow", lambda: fetch_flow(d)), ("lhb", lambda: fetch_lhb(d - dt.timedelta(days=7), d)),
+    for name, fn in (("north", fetch_north), ("lhb", lambda: fetch_lhb(d - dt.timedelta(days=7), d)),
                      ("gdhs", fetch_gdhs), ("ggcg", fetch_ggcg)):
         try:
             df = fn()
@@ -251,13 +240,7 @@ def backfill_day(store: Store, d: dt.date) -> dict:
     if d.month in (1, 4, 7, 10) and d.day <= 7 and d.weekday() == 0:
         q = (pd.Timestamp(d) - pd.DateOffset(days=10)) + pd.offsets.QuarterEnd(0)
         try:
-            df = _ak().stock_zh_a_gdhs(symbol=q.strftime("%Y%m%d"))
-            c_date = _pick(df, "统计截止日") or _pick(df, "截止日")
-            store.append("gdhs", pd.DataFrame({
-                "code": _norm_code(df[_pick(df, "代码")]),
-                "holders": pd.to_numeric(df[_pick(df, "股东户数", "本次")], errors="coerce"),
-                "holders_chg_pct": pd.to_numeric(df[_pick(df, "增减比例")], errors="coerce"),
-                "date": pd.to_datetime(df[c_date], errors="coerce")}).dropna(subset=["date"]))
+            store.append("gdhs", _gdhs_frame(_ak().stock_zh_a_gdhs(symbol=q.strftime("%Y%m%d"))))
         except Exception as e:
             log.warning("gdhs %s: %s", q, e)
     return res
@@ -398,10 +381,10 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, streak, wide
+    from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide
 
     s = pd.Timestamp(since)
-    price, mg, fl, lhb, gd, gg = (store.load(x, s) for x in ("price", "margin", "flow", "lhb", "gdhs", "ggcg"))
+    price, mg, lhb, gd, gg = (store.load(x, s) for x in ("price", "margin", "lhb", "gdhs", "ggcg"))
     nb = store.load("north", s)
     uni = store.load("universe")
     cal = pd.DatetimeIndex(sorted(pd.to_datetime(price["date"].unique())))
@@ -417,19 +400,12 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["margin_chg_5"] = pct_chg(mb, 5)
         f["short_qty_chg_20"] = pct_chg(W(mg, "short_qty", 3), 20)
         f["short_dtc"] = W(mg, "short_qty", 3) / (rsum(vol, 20) / 20).where(lambda x: x > 0)   # 融券余量/日均量
-    if not fl.empty:
-        a20 = rsum(amount, 20, 0.3).where(lambda x: x > 0)
-        f["main_flow_20"] = rsum(W(fl, "flow_main"), 20, 0.3) / a20 * 100
-        f["main_flow_5"] = rsum(W(fl, "flow_main"), 5, 0.4) / (rsum(amount, 5, 0.4)).where(lambda x: x > 0) * 100
-        f["small_flow_20"] = rsum(W(fl, "flow_s"), 20, 0.3) / a20 * 100
-        f["main_streak"] = streak(W(fl, "flow_main"))
     if not nb.empty:
         f["north_pct"] = W(nb, "north_pct", 5)
-        f["north_chg_5"] = chg(f["north_pct"], 5)
-        f["north_chg_20"] = chg(f["north_pct"], 20)
     if not lhb.empty:
         f["lhb_inst_60"] = rsum(since_start(W(lhb, "lhb_inst_net").fillna(0), lhb), 60, 0) / (rsum(amount, 60) / 60).where(lambda x: x > 0)
-    if not gd.empty:
+    if not gd.empty:                                      # counts from the day it was published, not the count date
+        gd = gd.assign(date=gdhs_public(gd)).sort_values("date")
         f["holders_chg_q"] = W(gd, "holders_chg_pct", 130)
     if not gg.empty:
         f["insider_net_chg"] = rsum(since_start(W(gg, "holder_net_pct").fillna(0), gg), 126, 0)
@@ -441,42 +417,24 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     if not dl.empty and "name" in meta:                 # delisted stocks are not in today's list: name them
         nm = dl.drop_duplicates("code", keep="last").set_index("code")["name"]
         miss = meta["name"].isna() & meta.index.isin(nm.index)
-        meta.loc[miss, "name"] = nm.reindex(meta.index[miss]).values + "(已下市)"
+        meta.loc[miss, "name"] = nm.reindex(meta.index[miss]).values + "（已下市）"
         meta.loc[miss, "mkt"] = [("SSE" if c.startswith("6") else "SZSE") for c in meta.index[miss]]
         meta["industry"] = meta["industry"].fillna("")
     ms = {}
     if not mg.empty:
-        ms["两融融资余额(亿元)"] = mg.groupby("date")["margin_bal"].sum() / 1e8
-    if not fl.empty:
-        ms["主力净流入(亿元)"] = fl.groupby("date")["flow_main"].sum() / 1e8
-    spec = {"inst": [("main_flow_20", 1), ("main_flow_5", 1), ("main_streak", 1), ("lhb_inst_60", 1),
-                     ("north_chg_5", 1), ("north_chg_20", 1)],
-            "holders": [("holders_chg_q", -1), ("small_flow_20", -1)],
-            "margin": [("margin_chg_20", -1), ("margin_amt_ratio", -1), ("short_qty_chg_20", -1), ("short_dtc", -1)],
-            "insider": [("insider_net_chg", 1)]}
-    weights = {"inst": 0.4, "holders": 0.25, "margin": 0.2, "insider": 0.15}
-    series = ["north_pct", "main_flow_20", "small_flow_20", "margin_amt_ratio", "holders_chg_q"]
-    return FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+        ms["融資餘額(億人民幣)"] = mg.groupby("date")["margin_bal"].sum() / 1e8
+    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
+    fs_.raw = trading_context(px, vol, close)
+    return fs_
 
 
-LABELS = {"north_pct": "陆股通(北向)持股%", "north_chg_5": "北向持股5日变化(pp)", "north_chg_20": "北向持股20日变化(pp)",
-          "margin_amt_ratio": "融资余额/日均成交额(天)", "margin_chg_20": "融资余额20日变化%",
-          "margin_chg_5": "融资余额5日变化%", "short_qty_chg_20": "融券余量20日变化%", "short_dtc": "融券回补天数",
-          "main_flow_20": "主力20日净流入(成交额%)", "main_flow_5": "主力5日净流入(成交额%)",
-          "small_flow_20": "小单(散户)20日净流入(成交额%)", "main_streak": "主力连续流入(+)/流出(-)天数",
-          "lhb_inst_60": "龙虎榜机构60日净买(日均额倍数)", "holders_chg_q": "股东户数最近一期变化%",
-          "insider_net_chg": "大股东/高管半年净增减持(股本%)", "ret_20": "20日涨跌%", "ret_60": "60日涨跌%",
-          "ret_250": "一年涨跌%", "vol_60": "年化波动%", "dist_52w_high": "距52周高点%"}
-KEY_FACTORS = ["north_pct", "north_chg_20", "main_flow_5", "main_flow_20", "main_streak", "small_flow_20", "lhb_inst_60", "margin_chg_20",
-               "margin_amt_ratio", "short_qty_chg_20", "holders_chg_q", "insider_net_chg", "ret_20", "ret_60", "ret_250"]
-FRESHNESS_DATASETS = ["price", "north", "margin", "flow", "lhb", "gdhs", "ggcg"]
+FRESHNESS_DATASETS = ["price", "margin", "gdhs", "north", "lhb", "ggcg"]
 
 
 SOURCES = {
     "price": ("Yahoo Finance", False),
     "margin": ("上交所／深交所 融資融券明細（經 AKShare 擷取交易所網站）", True),
     "north": ("港交所 HKEXnews 陸股通持股", True),
-    "flow": ("東方財富／同花順 主力資金（業者自行定義大單，非官方）", False),
     "lhb": ("東方財富整理之交易所龍虎榜機構席位", False),
     "gdhs": ("東方財富整理之上市公司股東戶數公告", False),
     "ggcg": ("東方財富整理之大股東／高管增減持公告", False),

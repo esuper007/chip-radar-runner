@@ -88,6 +88,31 @@ def fetch_shortsell(d: dt.date) -> pd.DataFrame:
     return pd.DataFrame([{"date": asof, "code": c, "ss_shares": v[0], "ss_value": v[1]} for c, v in rows.items()])
 
 
+DAILY_LINE = re.compile(r"^\s*(\d{1,5})\s+(.+?)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s*$")
+
+
+def parse_shortsell_day(txt: str, d: dt.date) -> pd.DataFrame:
+    i = txt.find("SHORT SELLING TURNOVER - DAILY REPORT")
+    if i < 0:
+        return pd.DataFrame()
+    j = txt.find("SHORT SELLING TURNOVER", i + 40)
+    rows = []
+    for line in txt[i:j if j > 0 else None].splitlines():
+        m = DAILY_LINE.match(line)
+        if m:
+            rows.append({"date": pd.Timestamp(d), "code": m.group(1).zfill(5), "ss_shares": num(m.group(3)), "ss_value": num(m.group(4))})
+    return pd.DataFrame(rows)
+
+
+def fetch_shortsell_day(d: dt.date) -> pd.DataFrame:
+    """A past day from the exchange's daily quotations file (kept for about two months, 23 MB each)."""
+    try:
+        txt = http_get(f"https://www.hkex.com.hk/eng/stat/smstat/dayquot/d{d:%y%m%d}e.htm", retries=1).text
+    except Exception:
+        return pd.DataFrame()                                # holiday, or no longer online
+    return parse_shortsell_day(re.sub(r"<[^>]+>", "", txt), d)
+
+
 SFC_LINE = re.compile(r"^\s*(\d{1,5})\s+(.+?)\s+([\d,]+)\s+\$\s*([\d,]+)\s*$")
 
 
@@ -217,6 +242,15 @@ def daily(store: Store, d: dt.date) -> dict:
             res[name] = len(df)
         except Exception as e:
             log.error("hk %s: %s", name, e)
+    have, n = store.dates("shortsell"), 0
+    for back in range(1, 60):                                # days on which the job ran too late or not at all
+        x = d - dt.timedelta(days=back)
+        if x.weekday() < 5 and x not in have and n < 45:
+            df = fetch_shortsell_day(x)
+            if not df.empty:
+                store.append("shortsell", df)
+                n += 1
+    res["shortsell, earlier days"] = n
     uni = fetch_universe()
     if not uni.empty:
         uni["date"] = pd.Timestamp(d)
@@ -249,7 +283,7 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, wide
+    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, trading_context, wide
 
     s = pd.Timestamp(since)
     price, sb, ss, sp = (store.load(x, s) for x in ("price", "southbound", "shortsell", "shortpos"))
@@ -263,11 +297,10 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["south_pct"] = W(sb, "sb_pct", 5)
         f["south_chg_5"] = chg(f["south_pct"], 5)
         f["south_chg_20"] = chg(f["south_pct"], 20)
-        f["north_chg_20"] = f["south_chg_20"]          # reuse flag "陸股通20日增持" in signal flags
     if not ss.empty:
-        f["short_sell_ratio_20"] = rsum(W(ss, "ss_shares"), 20, 0.3) / rsum(vol, 20).where(lambda x: x > 0) * 100
+        s1 = W(ss, "ss_shares")                 # the report only exists on the day itself; missed days count on neither side
+        f["short_sell_ratio_20"] = rsum(s1, 20, 0.2) / rsum(vol.where(s1.notna()), 20, 0.2).where(lambda x: x > 0) * 100
     if not sp.empty:
-        shares_est = None
         f["short_pos_value_ratio"] = W(sp, "sp_value", 10) / (close * vol).rolling(20, min_periods=5).mean().where(lambda x: x > 0)
         f["short_pos_chg_4w"] = pct_chg(W(sp, "sp_shares", 10), 20)
     f.update(price_context(px, vol, None))
@@ -277,20 +310,11 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     ms = {}
     if not ss.empty:
         ms["沽空成交(億港元)"] = ss.groupby("date")["ss_value"].sum() / 1e8
-    spec = {"inst": [("south_chg_5", 1), ("south_chg_20", 1)],
-            "short": [("short_sell_ratio_20", -1), ("short_pos_value_ratio", -1), ("short_pos_chg_4w", -1)]}
-    weights = {"inst": 0.5, "short": 0.5}
-    series = ["south_pct", "short_sell_ratio_20", "short_pos_value_ratio"]
-    return FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
+    fs_.raw = trading_context(px, vol, W(price, "close"))
+    return fs_
 
 
-LABELS = {"south_pct": "港股通(南向)持股%", "south_chg_5": "南向持股5日變化(pp)", "south_chg_20": "南向持股20日變化(pp)",
-          "north_chg_20": "南向持股20日變化(pp)", "short_sell_ratio_20": "沽空佔成交量%(20日)",
-          "short_pos_value_ratio": "淡倉市值/日均成交額(天)", "short_pos_chg_4w": "淡倉4週變化%",
-          "ret_20": "20日漲跌%", "ret_60": "60日漲跌%", "ret_250": "一年漲跌%", "vol_60": "年化波動%",
-          "dist_52w_high": "距52週高點%"}
-KEY_FACTORS = ["south_pct", "south_chg_5", "south_chg_20", "short_sell_ratio_20", "short_pos_value_ratio",
-               "short_pos_chg_4w", "ret_20", "ret_60", "ret_250"]
 FRESHNESS_DATASETS = ["price", "southbound", "shortsell", "shortpos"]
 
 

@@ -1,5 +1,5 @@
 name: market-daily
-# Fetch the day's chip data, refresh prices, rebuild scores & forecasts, publish to `dist`.
+# Fetch the day's chip data, refresh prices, rebuild gates, buy lists and results, publish to `dist`.
 on:
   schedule:
     - cron: "40 14 * * 1-5"   # tw  22:40 Taipei (margin data is out ~21:30)
@@ -52,7 +52,7 @@ jobs:
         run: python -m pipeline.run daily $MARKET
       - name: Update prices
         run: python -m pipeline.run prices $MARKET
-      - name: Build scores and forecasts
+      - name: Build gates, lists and results
         run: python -m pipeline.run build $MARKET
       - name: Publish dist branch
         if: always()          # on failure this still publishes the log, so problems can be diagnosed
