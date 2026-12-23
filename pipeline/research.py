@@ -127,11 +127,11 @@ def f13check(market: str, *args) -> None:
     a = st.load("f13")
     a = a[pd.to_datetime(a["date"]) == qend].set_index("cusip")
     b = us.fetch_13f_filings(y, q, (qend + pd.Timedelta(days=us.F13_DAYS)).date()).set_index("cusip")
-    j = a.join(b, how="inner", rsuffix="_b")
+    j = a.join(b.add_suffix("_b"), how="inner")
     log.info("13F check: %d / %d managers, %d / %d concentrated, %d / %d securities, %d in both", a["n_all"].iloc[0], b["n_all"].iloc[0],
              a["n_act_all"].iloc[0], b["n_act_all"].iloc[0], len(a), len(b), len(j))
     for c in ("n_mgr", "n_act", "n_top", "w_act", "inst_shares"):
-        log.info("  %s: rank correlation %.4f, same value %.1f%%", c, j[c].corr(j[c + "_b"], method="spearman"),
+        log.info("  %s: rank correlation %.4f, same value %.1f%%", c, j[c].rank().corr(j[c + "_b"].rank()),
                  100 * ((j[c] - j[c + "_b"]).abs() <= 1e-6 * j[c].abs().clip(lower=1)).mean())
 
 
