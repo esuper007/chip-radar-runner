@@ -209,14 +209,14 @@ def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date
         log.info("last session %s: no quotes for that day (holiday?), %d codes without a bar", last_day, len(todo))
         return pd.DataFrame(columns=cols)
     rows, left = [], todo
-    for k in range(4):                                    # Yahoo refuses some requests when it is busy: ask again, more slowly
-        with ThreadPoolExecutor(workers if k == 0 else 4) as ex:
+    for k in range(8):                                    # Yahoo refuses some requests when it is busy: ask again, more slowly
+        with ThreadPoolExecutor(workers if k == 0 else 3) as ex:
             res = list(ex.map(quote, left))
         rows += [x for x in res if x]
         left = [c for c, x in zip(left, res) if x is False]
         if len(left) < 0.01 * len(prev) or time.time() - t0 > budget:
             break
-        time.sleep(20 * (k + 1))
+        time.sleep(30)
     log.info("last session %s: daily bars missing for %d of %d codes, %d closes taken from quotes, %d requests failed", last_day,
              len(todo), len(prev), len(rows), len(left))
     return pd.DataFrame(rows, columns=cols)
