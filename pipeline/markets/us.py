@@ -288,9 +288,23 @@ def fetch_filings(d: dt.date, max_form4: int = 4000) -> dict[str, pd.DataFrame]:
 
 
 # ---------------------------------------------------------------- FTD & 13F
+_ftd_links: dict = {}
+
+
 def fetch_ftd(year: int, month: int, half: str) -> pd.DataFrame:
+    url = f"{SEC}/files/data/fails-deliver-data/cnsfails{year}{month:02d}{half}.zip"
+    if (year, month) < (2017, 7):                    # the older files sit in other folders: use the page's own links
+        if not _ftd_links:
+            try:
+                page = http_get(f"{SEC}/data-research/sec-markets-data/fails-deliver-data").text
+                for l in re.findall(r'href="([^"]*cnsfails\d{6}[ab][^"]*\.zip)"', page, re.I):
+                    _ftd_links[re.search(r"cnsfails(\d{6}[ab])", l, re.I).group(1).lower()] = l if l.startswith("http") else SEC + l
+                log.info("fails-to-deliver page: %d files listed", len(_ftd_links))
+            except Exception as e:
+                log.warning("fails-to-deliver page: %s", type(e).__name__)
+        url = _ftd_links.get(f"{year}{month:02d}{half}", url)
     try:
-        b = http_bytes(f"{SEC}/files/data/fails-deliver-data/cnsfails{year}{month:02d}{half}.zip", retries=2)
+        b = http_bytes(url, retries=2)
     except Exception:
         return pd.DataFrame()
     z = zipfile.ZipFile(io.BytesIO(b))
