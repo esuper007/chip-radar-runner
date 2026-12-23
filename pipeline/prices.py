@@ -138,12 +138,19 @@ def update_bench(store: Store, years_back: int = 14) -> None:
 def fund_series(symbols: list[str], years_back: int = 13) -> dict[str, pd.Series]:
     """Total-return history of a few funds (comparison only, not stored)."""
     today = dt.date.today()
-    try:
-        df = download({s: s for s in symbols}, today.replace(year=today.year - years_back, day=1))
-    except Exception as e:
-        log.warning("fund prices: %s", type(e).__name__)
-        return {}
-    return {c: g.assign(date=pd.to_datetime(g["date"])).set_index("date")["adj_close"].sort_index() for c, g in df.groupby("code")}
+    got: dict[str, pd.Series] = {}
+    for k in range(5):                                    # one fund at a time gets refused now and then
+        left = [s for s in symbols if s not in got]
+        if not left:
+            break
+        time.sleep(20 * (k > 0))
+        try:
+            df = download({s: s for s in left}, today.replace(year=today.year - years_back, day=1))
+        except Exception as e:
+            log.warning("fund prices: %s", type(e).__name__)
+            continue
+        got.update({c: g.assign(date=pd.to_datetime(g["date"])).set_index("date")["adj_close"].sort_index() for c, g in df.groupby("code")})
+    return got
 
 
 def bench_series(store: Store) -> pd.Series | None:
