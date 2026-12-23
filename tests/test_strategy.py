@@ -75,6 +75,16 @@ def test_schedule():
     assert [cal[i].month for i in q] == [1, 4, 7, 10]
 
 
+def test_next_adjustment_day():
+    import pandas as pd
+
+    from pipeline.gates import next_day
+    d = pd.Timestamp("2026-12-23")
+    assert next_day(d, "M", 18, 1, "us") == "2027-01-19"              # Monday the 18th is a US holiday
+    assert next_day(d, "Q", 18, 1, "us") == "2027-02-18" and next_day(d, "M", 11, 0, "tw") == "2027-01-11"
+    assert next_day(pd.Timestamp("2027-05-20"), "M", 18, 1, "us") == "2027-06-21"
+
+
 def test_industry_cap():
     T, N = 10, 6
     ctx = market(np.full((T, N), 100.0), industry=["A", "A", "A", "A", "B", "C"])

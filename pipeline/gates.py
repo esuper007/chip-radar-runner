@@ -297,12 +297,21 @@ def state_table(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, split: int) -> dic
 
 
 # ---------------------------------------------------------------- today
-def next_day(last: pd.Timestamp, freq: str, anchor: int, phase: int) -> str:
-    """First weekday on or after the anchor of the next month that belongs to the schedule (exchange holidays can move it)."""
+def us_holidays(year: int) -> set:
+    """Days without trading in the US between the 18th and the 25th of a month (their adjustment day starts on the 18th)."""
+    from pandas.tseries.holiday import GoodFriday, Holiday, USMartinLutherKingJr, USPresidentsDay, nearest_workday
+    rules = (USMartinLutherKingJr, USPresidentsDay, GoodFriday, Holiday("Juneteenth", month=6, day=19, observance=nearest_workday))
+    return {d for r in rules for d in r.dates(pd.Timestamp(year, 1, 1), pd.Timestamp(year, 12, 31))}
+
+
+def next_day(last: pd.Timestamp, freq: str, anchor: int, phase: int, market: str = "") -> str:
+    """First weekday on or after the anchor of the next month that belongs to the schedule. US holidays are known by rule;
+    the long holidays of Taiwan and China can still move a day in January, February or October."""
     y, m = last.year, last.month
     for _ in range(15):
         d = pd.Timestamp(y, m, anchor)
-        while d.weekday() > 4:
+        closed = us_holidays(y) if market == "us" else ()
+        while d.weekday() > 4 or d in closed:
             d += pd.Timedelta(days=1)
         if d > last and (freq == "M" or (y * 12 + m - 1) % 3 == phase):
             return str(d.date())
@@ -338,7 +347,7 @@ def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str) -> dict:
     held.sort(key=lambda z: -1 if z["k"] is None else z["k"], reverse=True)
     sig = S.schedule(ctx.cal, freq, ANCHOR[ctx.market], 0 if freq == "M" else Q_PHASE[ctx.market])
     out = {"held": held, "closed": sorted(closed, key=lambda z: z["x"], reverse=True)[:20], "last": str(ctx.cal[sig[sig <= t][-1]].date()),
-           "today": bool(t in set(sig.tolist())), "next": next_day(ctx.cal[t], freq, ANCHOR[ctx.market], Q_PHASE[ctx.market]), "buys": []}
+           "today": bool(t in set(sig.tolist())), "next": next_day(ctx.cal[t], freq, ANCHOR[ctx.market], Q_PHASE[ctx.market], ctx.market), "buys": []}
     if core:                                # the stock held at index weight: k = what the fund has today
         k = float(cw[1][t])
         core["k"] = round(k, 4)
