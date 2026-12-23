@@ -92,7 +92,7 @@ DAILY_LINE = re.compile(r"^\s*(\d{1,5})\s+(.+?)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)
 
 
 def parse_shortsell_day(txt: str, d: dt.date) -> pd.DataFrame:
-    i = txt.find("SHORT SELLING TURNOVER - DAILY REPORT")
+    i = txt.rfind("SHORT SELLING TURNOVER - DAILY REPORT")     # the first one is the link in the table of contents
     if i < 0:
         return pd.DataFrame()
     j = txt.find("SHORT SELLING TURNOVER", i + 40)

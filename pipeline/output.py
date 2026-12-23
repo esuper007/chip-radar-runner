@@ -164,7 +164,10 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
     mwin, mkt = fs.calendar[-250:], {}
     for nm, ser in fs.market_series.items():
         ser = ser.sort_index()
-        if any(w in nm for w in ("買賣超", "淨", "净", "流入")) and "未平倉" not in nm:       # daily flows: 20-day total
+        weekly = len(ser) > 1 and ser.index.to_series().diff().median() > pd.Timedelta(days=4)
+        if weekly:
+            nm = nm.replace(")", "，每週)")
+        elif any(w in nm for w in ("買賣超", "淨", "流入")) and "未平倉" not in nm:       # daily flows: 20-day total
             ser = ser.rolling(20, min_periods=5).sum()
             nm = nm.replace(")", "，20 日累計)") if ")" in nm else nm + "(20 日累計)"
         ser = ser.reindex(mwin).dropna()
