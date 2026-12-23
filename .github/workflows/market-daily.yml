@@ -1,4 +1,5 @@
 name: market-daily
+run-name: market-daily ${{ github.event.inputs.market || (github.event.schedule == '30 9 * * 1-5' && 'jp') || (github.event.schedule == '30 10 * * 1-5' && 'cn') || (github.event.schedule == '30 11 * * 1-5' && 'hk') || (github.event.schedule == '30 23 * * 1-5' && 'us') || 'tw' }}
 # Fetch the day's chip data, refresh prices, rebuild gates, buy lists and results, publish to `dist`.
 on:
   schedule:
