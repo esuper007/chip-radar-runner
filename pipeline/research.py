@@ -707,7 +707,16 @@ def stops(market: str, *args) -> None:
     save(f"stops_{market}.json", res)
 
 
-TASKS = {"probe": probe, "yahoo": yahoo, "yahoo2": yahoo2, "fill": fill, "inst": inst, "f13": f13, "ftd": ftd, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
+def study(market: str, *args) -> None:
+    """The weekly evidence (pipeline/study.py), written next to the other research results."""
+    from . import output, run
+    from pathlib import Path as P
+    real = output.dump
+    output.dump = lambda path, obj: real(P("dist/_research") / f"study_{market}.json", obj)
+    run.cmd_study(type("A", (), {"market": market})())
+
+
+TASKS = {"study": study, "probe": probe, "yahoo": yahoo, "yahoo2": yahoo2, "fill": fill, "inst": inst, "f13": f13, "ftd": ftd, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
 
 
 def main() -> None:

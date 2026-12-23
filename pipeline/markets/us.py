@@ -8,7 +8,7 @@ Datasets:
   insider    SEC Form 4 open-market buys (P) / sells (S), aggregated per ticker/day daily
   activist   SEC SC 13D / 13G filings per subject company                          daily
   ftd        SEC fails-to-deliver (also gives CUSIP->ticker map)                  semi-monthly
-  inst13f    SEC Form 13F holdings aggregated per CUSIP (shares, #managers)        quarterly
+  f13        SEC Form 13F holdings aggregated per CUSIP (shares, #managers)        quarterly
   funds      tickers that are funds, excluded from the stock universe:              monthly
              CIKs filing N-CSR / N-CSRS / N-CEN / NPORT-P (closed-end funds, ETFs, other
              registered investment companies) + Nasdaq Trader symbol directory ETF flag
@@ -21,6 +21,7 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 
+import numpy as np
 import pandas as pd
 
 from ..common import http_bytes, http_get, http_json, log, num, weekdays, ymd
@@ -405,6 +406,38 @@ def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
     return g.rename(columns={"CUSIP": "cusip"})
 
 
+def f13_factors(f13: pd.DataFrame, ftd: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> dict:
+    """What the institutions did in the last reported quarter, usable from 47 days after the quarter end.
+      f13_breadth_chg  share of all managers that hold the stock, change in percentage points
+      f13_act_chg      the same among concentrated managers (5-100 stocks, US$100m or more)
+      f13_top_chg      share of concentrated managers with the stock among their ten biggest positions, change
+      f13_w_chg        its average weight in the concentrated managers' portfolios, change in basis points"""
+    m = ftd.dropna(subset=["cusip", "code"])
+    m = m.assign(cusip=m["cusip"].str.upper().str.zfill(9)).sort_values("date").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
+    g = f13.assign(code=f13["cusip"].map(m), date=pd.to_datetime(f13["date"])).dropna(subset=["code"])
+    g = g[g["code"].isin(codes)]
+    if g.empty:
+        return {}
+    g = g.groupby(["date", "code"], as_index=False)[["n_mgr", "n_act", "n_top", "w_act", "n_all", "n_act_all"]].max()
+    qs = sorted(g["date"].unique())
+    P = lambda col: g.pivot(index="date", columns="code", values=col).reindex(index=qs, columns=codes).fillna(0.0)
+    n_all, n_act = (g.groupby("date")[c].max().reindex(qs) for c in ("n_all", "n_act_all"))
+    act, top, w, br = P("n_act").div(n_act, axis=0), P("n_top").div(n_act, axis=0), P("w_act").div(n_act, axis=0), P("n_mgr")
+    x = {"f13_breadth_chg": (br - br.shift(1)).div(n_all.shift(1), axis=0) * 100, "f13_act_chg": (act - act.shift(1)) * 100,
+         "f13_top_chg": (top - top.shift(1)) * 100, "f13_w_chg": (w - w.shift(1)) * 1e4, "f13_act_share": act * 100}
+    pos = cal.searchsorted(pd.DatetimeIndex(qs) + pd.Timedelta(days=47))
+    out = {}
+    for name, d in x.items():
+        a = np.full((len(cal), len(codes)), np.nan, "float32")
+        for i, p0 in enumerate(pos):
+            if i == 0 or p0 >= len(cal):
+                continue
+            p1 = min(pos[i + 1] if i + 1 < len(pos) else len(cal), p0 + 80)        # one quarter, plus a late data set
+            a[p0:p1] = d.values[i]
+        out[name] = pd.DataFrame(a, index=cal, columns=codes)
+    return out
+
+
 def update_day(store: Store, d: dt.date) -> dict:
     fl = store.load("_fetchlog")
     seen = set(zip(pd.to_datetime(fl["date"]).dt.date, fl["code"])) if not fl.empty else set()
@@ -474,13 +507,13 @@ def _periodic_ftd(store: Store, d: dt.date, lookback_days: int) -> None:
 
 
 def _periodic_13f(store: Store, d: dt.date, lookback_days: int) -> None:
-    have13 = store.dates("inst13f")
+    have13 = store.dates("f13")
     for k in range(1, 3):
         qd = pd.Timestamp(d) - pd.DateOffset(months=3 * k)
         qend = (qd + pd.offsets.QuarterEnd(0)).date()
         if qend not in have13:
             try:
-                store.append("inst13f", fetch_13f(qend.year, (qend.month - 1) // 3 + 1), keys=("date", "cusip"))
+                store.append("f13", fetch_13f(qend.year, (qend.month - 1) // 3 + 1), keys=("date", "cusip"))
             except Exception as e:
                 log.warning("13F %s: %s", qend, e)
 
@@ -532,9 +565,9 @@ def backfill_day(store: Store, d: dt.date) -> dict:
     if d.month in (3, 6, 9, 12) and d.day <= 7 and d.weekday() == 0:
         # filing window that closed ~3 months ago holds the previous quarter's 13F reports
         qend = (pd.Timestamp(d) - pd.DateOffset(months=3) + pd.offsets.QuarterEnd(0)).date()
-        if qend not in store.dates("inst13f"):
+        if qend not in store.dates("f13"):
             try:
-                store.append("inst13f", fetch_13f(qend.year, (qend.month - 1) // 3 + 1), keys=("date", "cusip"))
+                store.append("f13", fetch_13f(qend.year, (qend.month - 1) // 3 + 1), keys=("date", "cusip"))
             except Exception as e:
                 log.warning("13F %s: %s", qend, e)
     if d.month in (1, 4, 7, 10) and d.day <= 7 and d.weekday() == 0:
@@ -579,7 +612,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     ins = store.load("insider", s)
     act = store.load("activist", s)
     ftd = store.load("ftd", s)
-    f13 = store.load("inst13f", s)
+    f13 = store.load("f13", s)
     uni = store.load("universe")
     shr, shr_hist = store.load("shares"), store.load("shares_hist")
 
@@ -660,6 +693,8 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["inst_own_pct"] = W(q, "inst_shares", lag).shift(32) / sh * 100
         f["inst_own_chg_q"] = W(q, "inst_sh_chg", lag).shift(32)
         f["inst_holders_chg_q"] = W(q, "n_mgr_chg", lag).shift(32)
+    if not f13.empty and not ftd.empty and "w_act" in f13:
+        f.update(f13_factors(f13, ftd, cal, codes))
     f.update(price_context(px, vol, shares))
 
     # the $3 floor uses the price the stock really traded at that day (Yahoo closes are split-adjusted,
@@ -709,7 +744,7 @@ LABELS = {
 KEY_FACTORS = ["inst_own_pct", "inst_own_chg_q", "inst_holders_chg_q", "insider_net_buy_90", "insider_buyers_90",
                "short_interest_pct", "short_interest_chg", "short_interest_dtc", "short_vol_ratio_20",
                "ftd_pct_20", "activist_13d_90", "ret_20", "ret_60", "ret_250"]
-FRESHNESS_DATASETS = ["price", "shortvol", "si", "insider", "activist", "ftd", "inst13f"]
+FRESHNESS_DATASETS = ["price", "shortvol", "si", "insider", "activist", "ftd", "f13"]
 
 
 SOURCES = {
@@ -719,7 +754,7 @@ SOURCES = {
     "insider": ("SEC EDGAR Form 4／內部人交易資料集", True),
     "activist": ("SEC EDGAR 13D/13G 申報索引", True),
     "ftd": ("SEC 交割失敗資料", True),
-    "inst13f": ("SEC Form 13F 資料集", True),
+    "f13": ("SEC Form 13F 資料集", True),
     "shares": ("SEC XBRL 流通股數", True),
     "funds": ("SEC EDGAR 基金申報索引（排除封閉式基金、ETF）＋Nasdaq Trader ETF 標記", True),
 }

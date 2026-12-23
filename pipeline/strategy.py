@@ -136,7 +136,8 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
              stop: np.ndarray | None = None, value_weight: np.ndarray | None = None,
              exposure: np.ndarray | None = None, slip: np.ndarray | None = None) -> Sim:
     """Equal slots of 1/n. On each signal day: sell what fails `keep`, then fill empty slots with the best `score`
-    among `can_buy`. Orders execute at the close of the next session. A kept position is left alone (no trimming),
+    among `can_buy`. Orders execute at the close of the next session; what cannot trade that day (halted, locked at the
+    daily limit) is not executed. A kept position is left alone (no trimming),
     a slot without a qualified stock stays in cash. `stop[t, j]` sells a holding at the next close between
     adjustments. `value_weight` (T x N) weighs by size instead of equal slots. `slip` (T x N) replaces the flat
     slippage with a bigger one for thinly traded stocks."""
@@ -153,6 +154,14 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
     pending = None
     first = min(sig) if sig else T
     lim = LIMIT_UP.get(ctx.market)
+    traded = np.isfinite(ctx.px)
+    last_trade = np.where(traded.any(axis=0), T - 1 - np.argmax(traded[::-1], axis=0), -1)
+
+    def sellable(j, t):
+        """A halted stock and one locked limit-down cannot be sold that day; a delisted one is closed at its last price."""
+        if t > last_trade[j]:
+            return True
+        return traded[t, j] and not (lim and ctx.ret[t, j] <= -lim)
 
     def sell(j, t):
         nonlocal cash, traded_value, cost_paid
@@ -170,7 +179,7 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
         if pending is not None:
             want, scale = pending
             pending = None
-            for j in [j for j in np.flatnonzero(pos) if j not in want]:
+            for j in [j for j in np.flatnonzero(pos) if j not in want and sellable(j, t)]:
                 sell(j, t)
             total = cash + pos.sum()
             new = [j for j in want if pos[j] == 0]
@@ -190,7 +199,7 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
         elif stop is not None:
             held = np.flatnonzero(pos)
             for j in held[stop[t - 1, held]] if t > first and len(held) else []:
-                if entry[j][0] < t:
+                if entry[j][0] < t and sellable(j, t):
                     sell(j, t)
         nav[t] = cash + pos.sum()
         inv[t] = pos.sum() / nav[t]

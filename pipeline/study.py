@@ -1,0 +1,297 @@
+"""Weekly evidence behind the rule, shown on the page's 成績與依據 section (dist/<market>/study.json).
+
+  facts      what every single chip fact was worth on its own, and whether the rule uses it
+  drop       the rule without one of its gates; `size` the rule with 10 or 30 stocks instead of 20
+  states     what happened after a stock stood in the best 5%, 15%, 40% ... of the market
+  tried      other ways of doing it (market timing, trailing stops, more gates ...) with the same costs
+  walk       the gates chosen again every January from past years only: what can be expected of the choosing itself
+  published  the three published chip strategies re-run on our own data and costs (Taiwan), comparable funds (US)
+
+Everything is measured after costs, with orders at the close of the session after the signal.
+"""
+from __future__ import annotations
+
+import itertools
+
+import numpy as np
+import pandas as pd
+
+from . import gates as G
+from . import strategy as S
+from .common import log
+
+# facts that are tested one by one: (factor, +1 / -1 = the side the literature or common belief calls good)
+FACTS = {
+    "tw": [("x_high", 1), ("x_cost", 1), ("vol_60", -1), ("foreign_ratio_chg_60", 1), ("foreign_net_20", 1), ("foreign_net_60", 1),
+           ("foreign_streak", 1), ("foreign_ratio", 1), ("trust_net_20", 1), ("trust_net_60", 1), ("trust_streak", 1), ("big_flow_20", 1),
+           ("big_flow_60", 1), ("dealer_net_20", 1), ("sbl_ratio", -1), ("sbl_dtc", -1), ("sbl_chg_20", -1), ("sbl_sell_20", -1),
+           ("short_margin_ratio", 1), ("short_dtc", -1), ("margin_use", -1), ("margin_ratio", -1), ("margin_chg_20", -1),
+           ("daytrade_ratio_20", -1), ("rev_accel", 1), ("rev_yoy_3m", 1), ("rev_yoy", 1), ("rev_high", 1)],
+    "us": [("x_high", 1), ("x_cost", 1), ("vol_60", -1), ("f13_w_chg", 1), ("f13_act_chg", 1), ("f13_top_chg", 1), ("f13_breadth_chg", 1),
+           ("f13_act_share", 1), ("short_interest_pct", -1), ("short_interest_dtc", -1), ("short_interest_chg", -1),
+           ("short_vol_ratio_20", -1), ("ftd_pct_20", -1), ("insider_buyers_90", 1), ("insider_net_buy_90", 1), ("turnover_20", -1)],
+    "cn": [("x_high", 1), ("x_cost", 1), ("vol_60", -1), ("ret_20", -1), ("holders_chg_q", -1), ("margin_chg_20", -1), ("margin_chg_5", -1),
+           ("margin_amt_ratio", 1), ("short_qty_chg_20", -1), ("short_dtc", -1), ("lhb_inst_60", 1), ("insider_net_chg", 1)],
+}
+EXTRA_LABELS = {"x_high": "距一年高點", "x_cost": "高於一年平均成本", "big_flow_20": "外資＋投信買賣超占成交量（20 日）",
+                "big_flow_60": "外資＋投信買賣超占成交量（60 日）", "rev_accel": "營收加速", "rev_yoy_3m": "近 3 個月營收年增率", "rev_yoy": "單月營收年增率",
+                "rev_high": "營收創 12 個月新高", "f13_w_chg": "集中型經理人配置變化", "f13_act_chg": "集中型經理人持有家數變化",
+                "f13_top_chg": "列入前十大持股的家數變化", "f13_breadth_chg": "全部機構持有家數變化", "f13_act_share": "集中型經理人持有比例",
+                "turnover_20": "週轉率"}
+
+
+def _perf(ctx, sims, nav, s0, split, freq):
+    return G.result(ctx, sims, nav, s0, split, freq, detail=False)
+
+
+def _curve(ctx, nav, s0):
+    w = np.unique(np.r_[np.arange(s0, len(nav), 5), len(nav) - 1])
+    return {"d": [str(ctx.cal[i].date()) for i in w], "p": [round(float(nav[i] / nav[s0]), 3) if np.isfinite(nav[i]) else None for i in w]}
+
+
+# ---------------------------------------------------------------- single facts
+def facts_table(ctx: S.Ctx, V: dict, split: int, h: int = 60) -> list[dict]:
+    """Best 20% minus worst 20% of the market on one fact, average over the next quarter."""
+    days, x = S.forward_excess(ctx, h)
+    used = {i.key for keys in G.VERSIONS[ctx.market].values() for k in keys[1] for i in G.GATES[ctx.market][k].inputs}
+    ix = ctx.cal[days]
+    out = []
+    for name, sign in FACTS[ctx.market]:
+        a = V.get(name)
+        if a is None:
+            if name not in ctx.fs.factors:
+                continue
+            a = ctx.fs.factors[name].values
+        if name in ("sbl_ratio", "sbl_dtc", "sbl_sell_20", "sbl_chg_20", "short_dtc", "insider_buyers_90", "insider_net_buy_90", "insider_net_chg"):
+            a = np.nan_to_num(a)
+        r = S.pct_rank(a, ctx.ok)[days]
+        with np.errstate(all="ignore"):
+            hi = np.nanmean(np.where((r > 0.8) & np.isfinite(x), x, np.nan), axis=1)
+            lo = np.nanmean(np.where((r <= 0.2) & np.isfinite(x), x, np.nan), axis=1)
+        d = pd.Series(sign * (hi - lo), index=ix).dropna()
+        if len(d) < 60:
+            continue
+        q, y = d.groupby([d.index.year, d.index.quarter]).mean(), d.groupby(d.index.year).mean()
+        i, o = d[d.index < ctx.cal[split]], d[d.index >= ctx.cal[split]]
+        t = S._tstat(q.values, 1)
+        row = {"k": name, "label": EXTRA_LABELS.get(name) or ctx.fs.labels.get(name, name), "sign": sign, "used": name in used,
+               "x": round(float(d.mean()), 4), "t": round(t, 2) if t is not None else None, "years": int(len(y)), "pos": int((y > 0).sum()),
+               "is": round(float(i.mean()), 4) if len(i) > 20 else None, "oos": round(float(o.mean()), 4) if len(o) > 20 else None,
+               "best": round(float(np.nanmean(hi if sign > 0 else lo)), 4), "worst": round(float(np.nanmean(lo if sign > 0 else hi)), 4)}
+        same = row["is"] is None or row["oos"] is None or row["is"] * row["oos"] > 0
+        row["ok"] = bool(row["x"] > 0 and t is not None and t >= 2 and same)
+        out.append(row)
+    return out
+
+
+# ---------------------------------------------------------------- other ways of doing it
+def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
+    R, px = ctx.fs.raw, np.where(np.isfinite(ctx.px), ctx.px, np.nan)
+    tot, buy = G.total(ctx, Gp, keys, V), G.all_pass(ctx, Gp, keys)
+    rows: list = []
+
+    def add(name, why, sims, nav, s0):
+        p = _perf(ctx, sims, nav, s0, split, "M")
+        rows.append({"name": name, "why": why, "cost": p["cost"], **{k: (p["full"] or {}).get(k) for k in ("ann", "mdd", "sharpe")},
+                     "oos": (p["oos"] or {}).get("ann")})
+
+    def go(name, why, tot_=tot, buy_=buy, **kw):
+        sims, nav, s0 = G.run(ctx, tot_, buy_, "M", slip=slip, **kw)
+        add(name, why, sims, nav, s0)
+        return nav, s0, sims
+    nav, s0, sims = go("現在的規則", "")
+    go("只在調整日賣，平常都不動", "總分掉很多也等到下次調整日", exit_=None)
+    go("只看總分，不要求每一關都過半", "某一關很差可以靠別關補", buy_=ctx.extra["buy"])
+
+    def stop(name, why, bad):                    # a price stop: the stock is sold (and replaced) the day the condition is true
+        r = S.pct_rank(tot, ctx.ok)
+        out = []
+        for f, a, p in G.phases(ctx.market, "M"):
+            sched = S.schedule(ctx.cal, f, a, p)
+            first = int(sched[sched >= G.START][0])
+            k = G.keep_mask(ctx, r, sched) & ~bad
+            out.append(S.simulate(ctx, np.arange(first, len(ctx.cal)), buy & np.isfinite(tot) & ~bad, k, tot, G.N, start=first, ind_cap=G.IND_CAP, slip=slip))
+        z = max(q.start for q in out)
+        add(name, why, out, np.nanmean([q.nav / q.nav[z] for q in out], axis=0), z)
+    with np.errstate(all="ignore"):
+        hi60 = pd.DataFrame(ctx.ex).rolling(60, min_periods=20).max().values
+        stop("移動停利：從 60 日高點回檔 15% 就賣", "常見的保護獲利做法", np.nan_to_num(px / hi60 < 0.85).astype(bool))
+        stop("跌破季線（60 日均線）就賣", "常見的技術停損", np.nan_to_num(px < R["ma60"].values).astype(bool))
+        b = pd.Series(np.cumprod(1 + np.nan_to_num(ctx.bench)))
+        on = (b >= b.rolling(200, min_periods=100).mean()).values
+    add("大盤跌破 200 日均線時持股減半", "用大盤位置決定持股比重", sims, _overlay(ctx, nav, s0, np.where(on, 1.0, 0.5)), s0)
+    only = [k for k in keys if k not in ("price", "calm", "rev")]
+    if only and len(only) < len(keys):
+        go("只看籌碼關卡，不看股價", "單純的籌碼選股", tot_=G.total(ctx, Gp, only, V), buy_=G.all_pass(ctx, Gp, only))
+    more = {"tw": [("margin_use", -1, "加一關：融資使用率低", "一般認為融資多的股票會被斷頭"), ("daytrade_ratio_20", -1, "加一關：當沖比低", "一般認為當沖多代表籌碼亂")],
+            "us": [("short_interest_pct", -1, "加一關：空單比例低", "學術研究認為空單多的股票後來較弱"), ("insider_buyers_90", 1, "加一關：內部人買進", "內部人自己掏錢買"),
+                   ("vol_60", -1, "加一關：低波動", "回檔會比較小")],
+            "cn": [("lhb_inst_60", 1, "加一關：龍虎榜機構買超", "機構席位買進"), ("insider_net_chg", 1, "加一關：大股東增持", "公司自己人買進")]}
+    for name, sign, label, why in more.get(ctx.market, []):
+        if name not in ctx.fs.factors:
+            continue
+        a = ctx.fs.factors[name].values
+        G2 = {**Gp, "_x": S.pct_rank(sign * (np.nan_to_num(a) if name.startswith(("insider", "lhb")) else a), ctx.ok)}
+        k2 = list(keys) + ["_x"]
+        go(label, why, tot_=G.total(ctx, G2, k2, V), buy_=G.all_pass(ctx, G2, k2))
+    return rows
+
+
+def _overlay(ctx, nav, s0, want):
+    """Scale the whole portfolio to `want` (decided at the close, done at the next one), paying costs for every change."""
+    r = np.zeros(len(nav))
+    r[s0 + 1:] = nav[s0 + 1:] / nav[s0:-1] - 1
+    e = np.r_[want[0], want[0], want[:-2]]
+    cost = sum(S.COSTS[ctx.market]) / 2
+    out = np.full(len(nav), np.nan)
+    out[s0] = 1.0
+    prev = e[s0]
+    for t in range(s0 + 1, len(nav)):
+        out[t] = out[t - 1] * (1 + r[t] * e[t] - abs(e[t] - prev) * cost)
+        prev = e[t]
+    return out
+
+
+# ---------------------------------------------------------------- choosing the gates from the past only
+def walk(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> dict:
+    """Every January: take the combination of gates with the best result so far (by return, and by return per unit of
+    risk), use it for that year. This is the honest answer to 'would you have picked these gates in time?'"""
+    ks = [k for k in G.GATES[ctx.market] if k in Gp]
+    T, yr = len(ctx.cal), ctx.cal.year.values
+    navs = {}
+    for n in range(2 if len(ks) > 2 else 1, len(ks) + 1):
+        for sub in itertools.combinations(ks, n):
+            t = G.total(ctx, Gp, sub, V)
+            sims, nav, s0 = G.run(ctx, t, G.all_pass(ctx, Gp, sub), "M", slip=slip)
+            navs[sub] = nav
+    s0 = max(int(np.argmax(np.isfinite(n))) for n in navs.values())
+    rets = {k: np.nan_to_num(np.r_[0, n[1:] / n[:-1] - 1]) for k, n in navs.items()}
+    y0 = int(yr[s0]) + 3
+    a = int(np.argmax(yr == y0))
+    out = {"from": str(ctx.cal[a].date()), "sets": len(navs)}
+    for crit in ("sharpe", "ann"):
+        x, pick = np.zeros(T), {}
+        for y in range(y0, int(yr[-1]) + 1):
+            past = (np.arange(T) > s0) & (yr < y)
+            best = max(rets, key=lambda k: (rets[k][past].mean() / max(rets[k][past].std(), 1e-9)) if crit == "sharpe" else rets[k][past].mean())
+            pick[str(y)] = list(best)
+            w = yr == y
+            x[w] = rets[best][w]
+        nav = np.full(T, np.nan)
+        nav[a - 1:] = np.cumprod(1 + np.r_[0, x[a:]])
+        p = S.perf(ctx, nav, a - 1, T - 1)
+        out[crit] = {**{k: round(p[k], 4) for k in ("ann", "ann_b", "ann_ew", "mdd", "mdd_b", "sharpe", "sharpe_b") if p.get(k) is not None}, "picks": pick}
+    f = navs[tuple(k for k in ks if k in keys)]
+    p = S.perf(ctx, np.where(np.arange(T) >= a - 1, f, np.nan), a - 1, T - 1)
+    out["rule"] = {k: round(p[k], 4) for k in ("ann", "mdd", "sharpe") if p.get(k) is not None}
+    full = [S.perf(ctx, n, s0, T - 1) for n in navs.values()]
+    out["median"] = round(float(np.median([p["ann"] for p in full])), 4)
+    return out
+
+
+# ---------------------------------------------------------------- published strategies
+def _top(score, mask, n):
+    s = np.where(mask & np.isfinite(score), score, -np.inf)
+    kth = -np.partition(-s, n - 1, axis=1)[:, n - 1:n]
+    return (s >= kth) & (s > -np.inf)
+
+
+def _z(a, m):
+    x = np.where(m, a, np.nan)
+    with np.errstate(all="ignore"):
+        lo, hi = np.nanpercentile(x, [1, 99], axis=1, keepdims=True)
+        x = np.clip(x, lo, hi)
+        return (x - np.nanmean(x, axis=1, keepdims=True)) / np.nanstd(x, axis=1, keepdims=True)
+
+
+def published_tw(ctx: S.Ctx, split: int, slip) -> list[dict]:
+    """The published rules, first in the universe the authors used (every listed stock), then only among stocks that trade
+    at least NT$30m a day - what an investor could really have bought."""
+    F, R = ctx.fs.factors, ctx.fs.raw
+    px = np.where(np.isfinite(ctx.px), ctx.px, np.nan)
+    with np.errstate(all="ignore"):
+        dist = px / R["high250"].values
+    listed = np.isfinite(ctx.px) & (np.cumsum(np.isfinite(ctx.px), axis=0) >= S.MIN_AGE)
+    out = []
+
+    def add(name, src, claim, note, nav, s0, sims=None, cost=None, freq="M"):
+        p = {"full": G._short(S.perf(ctx, nav, s0, len(ctx.cal) - 1)), "oos": G._short(S.perf(ctx, nav, max(s0, split), len(ctx.cal) - 1))}
+        out.append({"name": name, "src": src, "claim": claim, "note": note, **p,
+                    "cost": round(float(np.mean([x.cost for x in sims])), 4) if sims else cost, "curve": _curve(ctx, nav, s0)})
+    sbl = np.nan_to_num(F["sbl_ratio"].values)
+    for tag, uni in (("全部上市櫃", listed), ("日均成交 3,000 萬以上", ctx.extra["buy"])):
+        top = _top(dist, uni & (sbl <= 0.0005), 50)
+        sims = [S.simulate(ctx, S.schedule(ctx.cal, "M", a), top, top, dist, 50, start=G.START, slip=slip) for a in (1, 11, 21)]
+        s0 = max(x.start for x in sims)
+        add(f"沒有借券賣出餘額＋接近一年高點，前 50 檔（{tag}）", "TEJ 台灣經濟新報", "2013–2025 年化 21.7%（同期大盤 13.6%）",
+            f"平均選到 {np.mean([x.n_avg for x in sims]):.0f} 檔", np.nanmean([x.nav / x.nav[s0] for x in sims], axis=0), s0, sims)
+    if "foreign_share_20" in F and np.isfinite(F["foreign_share_20"].values[split:]).any():
+        large = ctx.extra["buy"] & (S.pct_rank(R["mcap"].values, listed) >= 0.7)
+        ff, tf = _z(F["foreign_flow_20"].values, large), _z(F["trust_flow_20"].values, large)
+        sc = _z(F["foreign_share_20"].values, large) - 0.5 * _z(np.abs(ff - tf), large)
+        first = int(np.argmax(np.isfinite(sc).sum(axis=1) > 60))
+        top = _top(sc, large, 50)
+        sims = [S.simulate(ctx, S.schedule(ctx.cal, "Q", 1, p), top, top, sc, 50, start=max(first, G.START), value_weight=R["mcap"].values, slip=slip) for p in (0, 1, 2)]
+        s0 = max(x.start for x in sims)
+        add("外資成交占比高、內外資不分歧的大型股，前 50 檔，按市值加權", "TEJ 台灣經濟新報", "2020/12–2026/05 年化 30.1%（同期大盤 25.8%）",
+            "每季調整", np.nanmean([x.nav / x.nav[s0] for x in sims], axis=0), s0, sims, freq="Q")
+    amt = np.nan_to_num(R["trust_amt"].values)
+    hold = 11
+    top = _top(amt, listed & (amt > 0), 5)
+    first = int(np.argmax(top.sum(axis=1) >= 5))
+    w = top / np.maximum(top.sum(axis=1, keepdims=True), 1) / hold
+    W = pd.DataFrame(w).rolling(hold, min_periods=1).sum().shift(2).fillna(0).values
+    gross = (W * ctx.ret).sum(axis=1)
+    cb, cs = S.COSTS["tw"]
+    live = top.any(axis=1)
+    cost = (np.roll(live, 1) * cb + np.roll(live, 1 + hold) * cs) / hold
+    add("每天買投信買超金額前 5 名，抱 11 天", "政治大學碩士論文（2025）", "2015–2025 扣成本後仍優於 0050", "扣成本前年化 "
+        + f"{S.perf(ctx, np.cumprod(1 + gross), first + hold + 2, len(ctx.cal) - 1)['ann'] * 100:.0f}%，交易成本吃掉大部分",
+        np.cumprod(1 + gross - cost), first + hold + 2, cost=round((cb + cs) / hold * S.TRADING_DAYS, 4))
+    return out
+
+
+def funds_us(ctx: S.Ctx, extra: dict[str, pd.Series], split: int) -> list[dict]:
+    """Funds an investor can really buy that follow the same idea (total return after their own fees)."""
+    names = {"GVIP": ("高盛避險基金 VIP ETF", "買進避險基金最重倉的 50 檔（同樣來自 13F）"), "GURU": ("Global X Guru ETF", "跟隨避險基金前幾大持股（13F）"),
+             "MTUM": ("iShares 動能 ETF", "只看股價動能，不看籌碼")}
+    out = []
+    for k, (nm, why) in names.items():
+        s = extra.get(k)
+        if s is None or s.empty:
+            continue
+        v = s.reindex(s.index.union(ctx.cal)).sort_index().ffill().reindex(ctx.cal).values.astype("float64")
+        s0 = max(G.START, int(np.argmax(np.isfinite(v))))
+        nav = np.where(np.arange(len(v)) >= s0, v / v[s0], np.nan)
+        out.append({"name": f"{nm}（{k}）", "src": "可以直接買的基金", "claim": why, "note": "", "full": G._short(S.perf(ctx, nav, s0, len(v) - 1)),
+                    "oos": G._short(S.perf(ctx, nav, max(s0, split), len(v) - 1)), "cost": None, "curve": _curve(ctx, nav, s0)})
+    return out
+
+
+# ---------------------------------------------------------------- all of it
+def compute(fs, bench, extra: dict | None = None) -> dict:
+    ctx = G.context(fs, bench)
+    split = int(np.searchsorted(ctx.cal, pd.Timestamp(G.OOS_FROM)))
+    V = G.facts(ctx)
+    Gp = G.gate_percentiles(ctx, V)
+    slip = G.slippage(ctx)
+    res = {"market": fs.market, "asof": str(ctx.cal[-1].date()), "oos_from": G.OOS_FROM, "facts": facts_table(ctx, V, split), "v": {}}
+    log.info("study %s: %d single facts", fs.market, len(res["facts"]))
+    for vk, (_, keys) in G.VERSIONS[fs.market].items():
+        tot, buy = G.total(ctx, Gp, keys, V), G.all_pass(ctx, Gp, keys)
+        v = {"states": G.state_table(ctx, tot, buy, split),
+             "size": {str(n): {f: _perf(ctx, *G.run(ctx, tot, buy, f, n, slip), split, f) for f in ("M", "Q")} for n in (10, 30)}, "drop": {}}
+        for k in keys:
+            rest = [x for x in keys if x != k]
+            v["drop"][k] = {f: _perf(ctx, *G.run(ctx, G.total(ctx, Gp, rest, V), G.all_pass(ctx, Gp, rest), f, slip=slip), split, f) for f in ("M", "Q")}
+        v["tried"] = tried(ctx, Gp, V, keys, slip, split)
+        res["v"][vk] = v
+        log.info("study %s/%s: %d variants", fs.market, vk, len(v["tried"]))
+    main_keys = next(iter(G.VERSIONS[fs.market].values()))[1]
+    res["walk"] = walk(ctx, Gp, V, main_keys, slip, split)
+    log.info("study %s: %d gate combinations", fs.market, res["walk"]["sets"])
+    if fs.market == "tw":
+        res["published"] = published_tw(ctx, split, slip)
+    if fs.market == "us" and extra:
+        res["published"] = funds_us(ctx, extra, split)
+    return res

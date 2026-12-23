@@ -1003,8 +1003,9 @@ def build_factors(store: Store, since: str = "2012-01-01"):
         f["retail_heat"] = sum(h.fillna(0.5) for h in heat) / len(heat) * 100
         f["retail_heat"] = f["retail_heat"].where(px.notna())
 
-    # liquidity: ≥ 200 lots/day (20d avg) and price ≥ 10
-    liquid = (rsum(vol, 20) / 20 >= 200_000) & (W(quote, "close", 5).fillna(px) >= 10)
+    # shown and ranked: price of NT$10 or more and an average of NT$10m a day (the rule itself asks for more)
+    qc = W(quote, "close", 5).fillna(px)
+    liquid = (rsum(qc * vol, 20) / 20 >= 10_000_000) & (qc >= 10)
 
     meta = pd.DataFrame(index=codes)
     if not uni.empty:
