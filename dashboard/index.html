@@ -14,7 +14,7 @@
 /* Investment-bank research note: navy masthead band, white exhibit panels with a navy top rule, ruled tables with
    tabular figures; gold marks only the active choice. Blue = the rule, ochre = the fund, grey = the average stock. */
 :root{
-  --bg:#f2f4f7; --surface:#ffffff; --sunk:#e9edf2; --ink:#14202e; --muted:#566274; --line:#d5dbe3;
+  --bg:#f2f4f7; --surface:#ffffff; --sunk:#e9edf2; --ink:#14202e; --muted:#566274; --line:#d5dbe3; --shade:rgba(20,32,46,.2);
   --navy:#0b2545; --navy-ink:#ffffff; --navy-soft:#b9c6d8; --gold:#a8874a; --accent:#1d4f86; --accent-soft:#e3eaf3; --rule:#0b2545;
   --s1:#2a66b0; --s2:#c27a17; --s0:#8a94a3;
   --up:#b3122e; --down:#0d7a4c; --warn:#965a00; --warn-soft:#fbf1df;
@@ -22,12 +22,12 @@
   --f-body:"IBM Plex Sans","Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
-  --bg:#0a0f16; --surface:#111925; --sunk:#1a2535; --ink:#e4e9f0; --muted:#9aa6b7; --line:#273447;
+  --bg:#0a0f16; --surface:#111925; --sunk:#1a2535; --ink:#e4e9f0; --muted:#9aa6b7; --line:#273447; --shade:rgba(0,0,0,.6);
   --navy:#0e2340; --navy-ink:#eef2f7; --navy-soft:#9fb1c8; --gold:#cfae6c; --accent:#8fb3dc; --accent-soft:#1b2a3d; --rule:#4a6a94;
   --s1:#4a8ad4; --s2:#c08a2e; --s0:#6d7889;
   --up:#ff7676; --down:#3fc98a; --warn:#f0a43a; --warn-soft:#2d2415; color-scheme:dark}}
 :root[data-theme="dark"]{
-  --bg:#0a0f16; --surface:#111925; --sunk:#1a2535; --ink:#e4e9f0; --muted:#9aa6b7; --line:#273447;
+  --bg:#0a0f16; --surface:#111925; --sunk:#1a2535; --ink:#e4e9f0; --muted:#9aa6b7; --line:#273447; --shade:rgba(0,0,0,.6);
   --navy:#0e2340; --navy-ink:#eef2f7; --navy-soft:#9fb1c8; --gold:#cfae6c; --accent:#8fb3dc; --accent-soft:#1b2a3d; --rule:#4a6a94;
   --s1:#4a8ad4; --s2:#c08a2e; --s0:#6d7889;
   --up:#ff7676; --down:#3fc98a; --warn:#f0a43a; --warn-soft:#2d2415; color-scheme:dark}
@@ -103,7 +103,7 @@ ul.plain{margin:6px 0 0;padding-left:1.2em;font-size:14px;max-width:80ch} ul.pla
 .names{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13.5px;margin:6px 0 0}
 
 /* tables */
-.scroll{overflow-x:auto}
+.scroll{overflow-x:auto;background:linear-gradient(90deg,var(--surface) 40%,transparent) 0 0/30px 100% no-repeat local,linear-gradient(270deg,var(--surface) 40%,transparent) 100% 0/30px 100% no-repeat local,linear-gradient(90deg,var(--shade),transparent) 0 0/11px 100% no-repeat scroll,linear-gradient(270deg,var(--shade),transparent) 100% 0/11px 100% no-repeat scroll}
 table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
 th{background:var(--sunk);text-align:right;font-weight:600;font-size:13px;padding:7px 9px;border-bottom:1.5px solid var(--rule);white-space:nowrap}
 td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
