@@ -3,6 +3,7 @@
   summary.js     the rule, its results, today's buy list, the model portfolio, market chip series, data checks
   screen.js      one row per stock: gates, totals, verdict inputs, raw chip facts
   series_<n>.js  per-stock history for the charts (daily price and total, weekly chip facts), sharded by code
+  nav.json       daily value of every version of the rule, the fund and the exchange rates: input of pipeline/mix.py, not for the page
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import pandas as pd
 
 from . import gates as G
 from .factors import FactorSet
-from .strategy import pct_rank
+from .strategy import CORE_BAND, pct_rank
 
 DIST = Path("dist")
 SHARDS = 8
@@ -96,10 +97,17 @@ def clean(folder: Path, keep: set) -> None:
                 f.unlink()
 
 
-def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live: dict | None, study: dict | None) -> dict:
+def write_nav(path: Path, cal: pd.DatetimeIndex, series: dict, bench: np.ndarray, **more) -> None:
+    """Daily values from the first day every series exists; `bench` are the fund's daily returns."""
+    s0 = max(int(np.argmax(np.isfinite(v))) for v in series.values())
+    b = np.cumprod(np.r_[1.0, 1 + np.nan_to_num(bench[s0 + 1:])])
+    dump(path, {"d": [str(x.date()) for x in cal[s0:]], "v": {k: [_r(x, 5) for x in v[s0:] / v[s0]] for k, v in series.items()}, "b": [_r(x, 5) for x in b], **more})
+
+
+def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live: dict | None, study: dict | None, fx: dict | None = None) -> dict:
     out_dir, mk = DIST / fs.market, fs.market
     _pct = G.points
-    clean(out_dir, {"summary.js", "screen.js", "study.json"} | {f"series_{i}.js" for i in range(SHARDS)})
+    clean(out_dir, {"summary.js", "screen.js", "study.json", "nav.json", "walk_nav.json"} | {f"series_{i}.js" for i in range(SHARDS)})
     T = len(fs.calendar) - 1
     t = fs.calendar[T]
     alive = fs.price.iloc[-5:].notna().any()
@@ -177,8 +185,9 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
                "ref": [{"k": k, "label": lb, "unit": u, "nd": nd} for k, lb, u, nd, _ in ref],
                "charts": [{"k": n, "label": CHART_LABELS[n][0], "unit": CHART_LABELS[n][1]} for n in names]}
     if res:
-        summary["rule"] = {"n": G.N, "keep": round((1 - G.KEEP) * 100), "exit": round((1 - G.EXIT) * 100), "pass": round(G.PASS * 100), "cap": round(G.IND_CAP * 100) if (res["ctx"].ind >= 0).any() else None,      # no industry data, no cap
-                          
+        core = res["ctx"].extra.get("core")
+        summary["rule"] = {"n": G.N, "sizes": list(G.SIZES), "keep": round((1 - G.KEEP) * 100), "exit": round((1 - G.EXIT) * 100), "pass": round(G.PASS * 100), "cap": round(G.IND_CAP * 100) if (res["ctx"].ind >= 0).any() else None,      # no industry data, no cap
+                           "core": {"c": str(fs.codes[core[0]]), "n": _s(fs.meta["name"].get(fs.codes[core[0]])), "w": round(float(core[1][T]), 4), "band": round(CORE_BAND * 100)} if core else None,
                            "anchor": G.ANCHOR[mk], "cost": [round(x, 5) for x in _costs(mk)], "min_value": _min_value(mk), "top": G.TOP_CAP.get(mk), "oos_from": G.OOS_FROM,
                            "bench": _bench(mk)}
         summary["gates"] = {k: {"name": g.name, "ask": g.ask, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": i.why} for i in g.inputs
@@ -187,13 +196,14 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
         for vk, v in res["versions"].items():
             r = v["rank"][T]
             bad = [j for j in np.argsort(np.where(np.isfinite(r), r, 9)) if np.isfinite(r[j])][:20]
-            summary["v"][vk] = {"name": v["name"], "gates": v["gates"], "n_pass": v["n_pass"], "list": [str(fs.codes[j]) for j in v["list"]],
+            summary["v"][vk] = {"name": v["name"], "gates": v["gates"], "n_pass": v["n_pass"], "list": {str(n): [str(fs.codes[j]) for j in js] for n, js in v["list"].items()},
+                                "names": {str(fs.codes[j]): _s(fs.meta["name"].get(fs.codes[j])) for js in v["list"].values() for j in js},
                                 "avoid": [str(fs.codes[j]) for j in bad], "perf": v["perf"], "book": v["book"]}
         summary["study"] = study or {}
         summary["live"] = live or {}
-        summary["alerts"] = _alerts(summary, rows, quality)
-    else:
-        summary["alerts"] = {"asof": str(t.date()), "data": _failed(quality)}
+        write_nav(out_dir / "nav.json", fs.calendar, {f"{vk}|{k}": x for vk, v in res["versions"].items() for k, x in v["nav"].items()}, res["ctx"].bench,
+                  turnover={f"{vk}|{k}": p["turnover"] for vk, v in res["versions"].items() for k, p in v["perf"].items()}, **({"fx": fx} if fx else {}))
+    summary["alerts"] = {"asof": str(t.date()), "data": _failed(quality)}              # for the reminder of the scheduled task
     dump(out_dir / "summary.js", summary)
     return {"rows": len(rows), "asof": str(t.date())}
 
@@ -216,13 +226,3 @@ def _bench(mk):
 def _failed(quality: dict | None) -> list:
     """Checks that failed, without those of datasets that are only shown for reference."""
     return [{"name": c["name"], "detail": c.get("detail", "")} for c in (quality or {}).get("checks", []) if not c.get("ok") and c.get("core", True)]
-
-
-def _alerts(s: dict, rows: list, quality: dict | None) -> dict:
-    """What the daily notification needs (it adds the viewer's own watchlist from the page's database)."""
-    out = {"asof": s["asof"], "v": {}, "data": _failed(quality)}
-    for vk, v in s["v"].items():
-        out["v"][vk] = {"name": v["name"], "list": v["list"],
-                        "book": {f: {"next": b["next"], "last": b["last"], "sell": [{"c": h["c"], "n": h["n"]} for h in b["held"] if h["s"] == "sell"],
-                                     "buy": b["buys"]} for f, b in v["book"].items()}}
-    return out

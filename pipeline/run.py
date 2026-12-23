@@ -79,6 +79,11 @@ def cmd_prices(a):
         prices.update_bench(st)
     except Exception:
         log.exception("benchmark prices failed")
+    if a.market == "tw":
+        try:
+            prices.update_fx(st)
+        except Exception:
+            log.exception("exchange rates failed")
     if hasattr(m, "delisted_prices"):            # survivorship bias: add stocks that no longer trade
         try:
             m.delisted_prices(st)
@@ -121,7 +126,7 @@ def _factor_set(a, m, st):
 def cmd_build(a):
     """Today's gates, buy list, model portfolio and results -> dist/<market>/."""
     from . import gates, live, output, quality
-    from .prices import bench_series
+    from .prices import bench_series, fx_series
     m, st = mod(a.market), Store(a.market)
     st.pull()
     fs = _factor_set(a, m, st)
@@ -146,7 +151,7 @@ def cmd_build(a):
             log.exception("live record failed")
     p = out_dir / "study.json"
     study = json.loads(p.read_text()) if p.exists() else None
-    log.info("build done: %s", output.write(fs, res, freshness, qrep, lv, study))
+    log.info("build done: %s", output.write(fs, res, freshness, qrep, lv, study, fx_series(st) if a.market == "tw" else None))
 
 
 def cmd_study(a):
@@ -159,8 +164,9 @@ def cmd_study(a):
     st.pull()
     extra = prices.fund_series(["GVIP", "GURU", "MTUM"]) if a.market == "us" else None
     fs = _factor_set(a, m, st)
-    r = study.compute(fs, prices.bench_series(st), extra)
+    r, walked = study.compute(fs, prices.bench_series(st), extra)
     output.dump(Path("dist") / a.market / "study.json", r)
+    output.write_nav(Path("dist") / a.market / "walk_nav.json", fs.calendar, *walked)
     log.info("study done: %s", a.market)
 
 

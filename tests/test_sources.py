@@ -113,3 +113,51 @@ def test_one_block_trade_is_not_a_quarter_of_buying():
     normal = pd.DataFrame({"BLOCK": 500.0, "STEADY": 500.0, "NEW": np.nan}, index=d)
     s = rsum(cap_day(net, normal), 60).iloc[-1]
     assert s["BLOCK"] == -90 and s["STEADY"] == 6000 and s["NEW"] == 6000
+
+
+def test_us_company_sizes():
+    """Companies without an SEC share count (several share classes) and foreign ones with the wrong count get their size from
+    what the funds hold; only one security per company is ranked; class shares written differently are the same share."""
+    import numpy as np
+    import pandas as pd
+
+    from pipeline.markets.us import class_codes, company_value, main_security
+    ix = pd.bdate_range("2026-01-01", periods=2)
+    cols = ["AAA", "BBB", "CCC", "META", "TM"]
+    f = lambda *v: pd.DataFrame([v, v], index=ix, columns=cols, dtype="float64")
+    mcap, held, value = f(100, 200, 300, np.nan, 5000), f(50, 100, 150, 400, 2), f(1, 1, 1, 9, 0.1)
+    v = company_value(mcap, held, value).iloc[-1]
+    assert list(v[["AAA", "BBB", "CCC"]]) == [100, 200, 300] and v["META"] == 800 and v["TM"] == 4
+    assert np.isnan(company_value(mcap, None, value).iloc[-1]["META"])
+
+    cik = pd.Series({"GOOG": 1, "GOOGL": 1, "XEL": 2, "XELLL": 2, "VXX": 312070, "ZZZ": np.nan})
+    dv = pd.Series({"GOOG": 9.0, "GOOGL": 8.0, "XEL": 1.0, "XELLL": 5.0, "VXX": 50.0})
+    n = pd.Series({"GOOG": 2700, "GOOGL": 2900, "XEL": 800})
+    assert main_security(cik, dv, n).to_dict() == {1: "GOOGL", 2: "XEL"}
+
+    x = class_codes(pd.DataFrame({"code": ["BRKB", "BRK/B", "AAPL", "BFB"], "v": 1}), pd.Index(["BRK-B", "AAPL", "BFB", "BF-B"]))
+    assert list(x["code"]) == ["BRK-B", "BRK-B", "AAPL", "BFB"]                      # BFB is a listed code of its own here
+
+
+def test_exchange_rates_without_stray_quotes(monkeypatch):
+    import pandas as pd
+
+    from pipeline import prices
+    ix = pd.bdate_range("2026-01-01", periods=40)
+    usd, cny = pd.Series(32.0, index=ix), pd.Series(7.0, index=ix)
+    usd.iloc[20] = 3.2
+    df = pd.concat([pd.DataFrame({"date": ix, "code": c, "close": s.values}) for c, s in (("USDTWD", usd), ("USDCNY", cny))])
+    monkeypatch.setattr(prices, "download", lambda *a, **k: df)
+
+    class Fake:
+        kept = pd.DataFrame()
+
+        def load(self, _):
+            return self.kept
+
+        def rewrite(self, _, d):
+            self.kept = d
+    st = Fake()
+    prices.update_fx(st)
+    r = prices.fx_series(st)
+    assert set(r["usd"]) == {32.0} and abs(r["cny"][0] - 32 / 7) < 1e-3 and len(r["d"]) == 40

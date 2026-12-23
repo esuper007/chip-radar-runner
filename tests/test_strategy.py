@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 
 from pipeline import gates as G
+from pipeline import mix
 from pipeline import strategy as S
 from pipeline.factors import FactorSet
 
@@ -95,6 +96,47 @@ def test_halted_is_kept_delisted_is_closed():
     sim = S.simulate(ctx, np.arange(20, T), np.isfinite(px), k, np.tile([1.0, 2.0, 3.0], (T, 1)), 3, costs=(0, 0))
     out = [t for t in sim.trades if t[2] == 2]
     assert len(out) == 1 and out[0][1] == 101 and np.isclose(sim.nav[-1], 1.0)
+
+
+def test_stock_at_index_weight():
+    """It gets its weight on the first adjustment day, the list shares the rest, and it is only traded when it is off by
+    more than two points on an adjustment day."""
+    T = 60
+    px = np.full((T, 4), 100.0)
+    px[20:, 0] = 120.0                                            # the index-weight stock gains 20% on day 20
+    ctx = market(px)
+    buy = np.ones((T, 4), bool)
+    score = np.tile([9.0, 3.0, 2.0, 1.0], (T, 1))                 # it has the best score, but must not take a place on the list
+    w = np.full(T, 0.5)
+    sim = S.simulate(ctx, np.arange(5, T), buy, buy, score, 2, start=5, costs=(0, 0), core=(0, w, [5, 30]))
+    assert sorted(sim.holdings[5]) == [1, 2]
+    assert np.isclose(sim.nav[19], 1.0) and np.isclose(sim.nav[21], 1.1)            # half of the money made 20%
+    # 0.6 of 1.1 on day 29: trimmed to one half after the adjustment day 30, the cash stays (no free place)
+    assert np.isclose(sim.weight[0], 0.5) and np.isclose(sim.weight[1], 0.25 / 1.1) and np.isclose(sim.invested[-1], (0.55 + 0.5) / 1.1)
+    near = S.simulate(ctx, np.arange(5, T), buy, buy, score, 2, start=5, costs=(0, 0), core=(0, np.where(np.arange(T) < 20, 0.5, 0.53), [5, 30]))
+    assert np.isclose(near.weight[0], 0.6 / 1.1)                                     # 54.5% against 53%: left alone
+
+
+def test_yearly_return_counts_calendar_years():
+    cal = pd.DatetimeIndex([d for d in pd.bdate_range("2020-01-01", "2022-01-01") if d.day != 15])          # a market with fewer sessions than 252
+    px = pd.DataFrame(100 * 1.21 ** ((cal - cal[0]).days.values[:, None] / (cal[-1] - cal[0]).days), index=cal, columns=["a"])
+    fs = FactorSet("tw", cal, px.columns, {}, px, pd.DataFrame({"industry": [""]}, index=px.columns), liquid=pd.DataFrame(True, index=cal, columns=px.columns))
+    S.MIN_AGE = 1
+    p = S.perf(S.make_ctx(fs), px["a"].values, 0, len(cal) - 1)
+    assert abs(p["ann"] - 0.10) < 0.001 and 240 < S.per_year(cal) < 255
+
+
+def test_three_markets_move_money_only_when_far_off():
+    cal = pd.bdate_range("2020-01-01", periods=80)
+    flat = np.ones(80)
+    up = np.where(np.arange(80) < 10, 1.0, 1.5)
+    st: dict = {}
+    v = mix.combine(cal, {"tw": up, "us": flat, "cn": flat}, (0.5, 0.3, 0.2), cost=False, state=st)
+    assert np.isclose(v[15], 1.25) and np.isclose(v[-1], 1.25) and st["moves"] == 1 and st["w"] == {"tw": 0.5, "us": 0.3, "cn": 0.2}
+    assert mix.combine(cal, {"tw": up, "us": flat, "cn": flat}, (0.5, 0.3, 0.2))[-1] < 1.25                  # moving money costs
+    st = {}
+    mix.combine(cal, {"tw": np.where(np.arange(80) < 10, 1.0, 1.1), "us": flat, "cn": flat}, (0.5, 0.3, 0.2), state=st)
+    assert st["moves"] == 0                                                          # 52.4% against 50%
 
 
 def test_points_agree_with_the_rule():

@@ -18,9 +18,9 @@ def record(store, asof: pd.Timestamp, versions: dict, codes: pd.Index) -> None:
     if asof < SINCE:
         return
     have = store.load(DATASET)
-    done = set() if have.empty else set(have.loc[pd.to_datetime(have["date"]) == asof, "code"].str.split("|").str[0])
-    rows = [{"date": asof, "code": f"{vk}|{codes[j]}", "rank": i + 1, "total": float(v["total"][-1, j])}
-            for vk, v in versions.items() if vk not in done for i, j in enumerate(v["list"])]
+    done = set() if have.empty else set(have.loc[pd.to_datetime(have["date"]) == asof, "code"].str.rsplit("|", n=1).str[0])
+    rows = [{"date": asof, "code": f"{vk}|{n}|{codes[j]}", "rank": i + 1, "total": float(v["total"][-1, j])}
+            for vk, v in versions.items() for n, js in v["list"].items() if f"{vk}|{n}" not in done for i, j in enumerate(js)]
     if rows:
         store.append(DATASET, pd.DataFrame(rows))
     log.info("live record: %d rows for %s", len(rows), asof.date())
@@ -39,7 +39,7 @@ def record_orders(store, asof: pd.Timestamp, versions: dict) -> None:
 
 
 def load_orders(store) -> dict:
-    """{(version, freq): {date: codes to hold}} of every published day."""
+    """{(version, "M20" = monthly with 20 stocks): {date: codes to hold}} of every published day."""
     df = store.load(ORDERS)
     out: dict = {}
     if not df.empty:
@@ -79,15 +79,16 @@ def evaluate(store, ctx: Ctx) -> dict:
     df = store.load(DATASET)
     if df.empty:
         return none
-    df = df.assign(date=pd.to_datetime(df["date"]), v=df["code"].str.split("|").str[0], c=df["code"].str.split("|").str[1])
-    df = df[df["date"] >= SINCE]
+    x = df["code"].str.split("|", n=2, expand=True).reindex(columns=range(3))              # version | number of stocks | code
+    df = df.assign(date=pd.to_datetime(df["date"]), v=x[0], n=x[1], c=x[2])
+    df = df[(df["date"] >= SINCE) & df["c"].notna()]
     if df.empty:
         return none
     col = {c: j for j, c in enumerate(ctx.codes)}
     T = len(ctx.cal)
     b, e = np.cumprod(1 + np.nan_to_num(ctx.bench)), np.cumprod(1 + ctx.ew)
     out = {"since": str(SINCE.date()), "days": int(df["date"].nunique()), "v": {}}
-    for vk, g in df.groupby("v"):
+    for (vk, n), g in df.groupby(["v", "n"]):
         res = {}
         for h in HORIZONS:
             r, xb, xe, hit = [], [], [], []
@@ -105,5 +106,5 @@ def evaluate(store, ctx: Ctx) -> dict:
             if r:
                 res[str(h)] = {"days": len(r), "r": round(float(np.mean(r)), 4), "x_ew": round(float(np.mean(xe)), 4),
                                "x_b": round(float(np.mean(xb)), 4), "beat": round(float(np.mean(hit)), 3)}
-        out["v"][vk] = res
+        out["v"].setdefault(vk, {})[n] = res
     return out
