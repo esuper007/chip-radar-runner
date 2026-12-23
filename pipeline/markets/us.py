@@ -325,40 +325,72 @@ def _available(df: pd.DataFrame, kind: str) -> pd.DataFrame:
     return df
 
 
-def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
-    """SEC Form 13F data set -> shares held per CUSIP + number of managers, for one report quarter.
-
-    SEC packages 13F filings by filing window: Q1 reports are filed Mar-May, Q2 Jun-Aug,
-    Q3 Sep-Nov, Q4 Dec-Feb of the next year.
-    """
-    start = {1: f"01mar{year}", 2: f"01jun{year}", 3: f"01sep{year}", 4: f"01dec{year}"}[quarter]
+def _13f_link(year: int, quarter: int) -> str | None:
+    """Download address of the data set that holds the reports for one quarter end. SEC packs 13F filings by the
+    window they were filed in: calendar quarters until 2023 (2023q4 = filed Oct-Dec = Q3 reports), then
+    Jan-Feb 2024, and since March 2024 Mar-May (Q1 reports), Jun-Aug, Sep-Nov, Dec-Feb."""
     page = http_get(f"{SEC}/data-research/sec-markets-data/form-13f-data-sets").text
-    links = re.findall(r'href="([^"]+_form13f\.zip)"', page, re.I)
-    want = [l for l in links if start in l.lower()]
+    links = re.findall(r'href="([^"]+_form13f[^"]*\.zip)"', page, re.I)
+    ny, nq = (year, quarter + 1) if quarter < 4 else (year + 1, 1)
+    if (year, quarter) <= (2023, 3):
+        keys = [f"{ny}q{nq}_form13f"]
+    elif (year, quarter) == (2023, 4):
+        keys = ["01jan2024"]
+    else:
+        keys = [{1: f"01mar{year}", 2: f"01jun{year}", 3: f"01sep{year}", 4: f"01dec{year}"}[quarter]]
+    want = [l for l in links if any(k in l.lower() for k in keys)]
     if not want:
-        log.warning("13F data set for %dQ%d (window %s) not published yet", year, quarter, start)
+        return None
+    return want[0] if want[0].startswith("http") else SEC + want[0]
+
+
+# a "concentrated" manager runs a real stock-picking portfolio: 5-100 stocks and at least US$100m of them
+ACT_MIN, ACT_MAX, ACT_VALUE = 5, 100, 100e6
+
+
+def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
+    """One report quarter of SEC Form 13F -> per CUSIP: shares held, number of managers, and what the
+    concentrated managers do: n_act = how many hold it, n_top = how many have it among their 10 biggest
+    positions, w_act = sum of its weights in their portfolios. n_all / n_act_all = managers in total."""
+    url = _13f_link(year, quarter)
+    if url is None:
+        log.warning("13F data set for %dQ%d not published yet", year, quarter)
         return pd.DataFrame()
-    url = want[0] if want[0].startswith("http") else SEC + want[0]
     z = zipfile.ZipFile(io.BytesIO(http_bytes(url, timeout=900)))
     pick = lambda key: next(n for n in z.namelist() if key in n.upper())
     qend = (pd.Timestamp(year, 3 * quarter, 1) + pd.offsets.MonthEnd(0))
     sub = pd.read_csv(z.open(pick("SUBMISSION")), sep="\t", dtype=str,
-                      usecols=lambda c: c.upper() in ("ACCESSION_NUMBER", "PERIODOFREPORT"))
+                      usecols=lambda c: c.upper() in ("ACCESSION_NUMBER", "PERIODOFREPORT", "CIK", "FILING_DATE", "SUBMISSIONTYPE"))
     sub.columns = [c.upper() for c in sub.columns]
     sub = sub[pd.to_datetime(sub["PERIODOFREPORT"], format="%d-%b-%Y", errors="coerce") == qend]
+    if "FILING_DATE" in sub:                          # what was not filed within 60 days is not public in time
+        fd = pd.to_datetime(sub["FILING_DATE"], format="%d-%b-%Y", errors="coerce")
+        sub = sub[fd.isna() | (fd <= qend + pd.Timedelta(days=60))]
+    if {"CIK", "SUBMISSIONTYPE"} <= set(sub.columns):  # one report per manager: the original filing
+        sub = sub[sub["SUBMISSIONTYPE"].str.upper().str.startswith("13F-HR")]
+        sub = sub.assign(am=sub["SUBMISSIONTYPE"].str.contains("/A")).sort_values(["CIK", "am"]).drop_duplicates("CIK")
     it = pd.read_csv(z.open(pick("INFOTABLE")), sep="\t", dtype=str,
-                     usecols=lambda c: c.upper() in ("ACCESSION_NUMBER", "CUSIP", "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL"))
+                     usecols=lambda c: c.upper() in ("ACCESSION_NUMBER", "CUSIP", "SSHPRNAMT", "SSHPRNAMTTYPE", "PUTCALL", "VALUE"))
     it.columns = [c.upper() for c in it.columns]
     it = it[it["ACCESSION_NUMBER"].isin(sub["ACCESSION_NUMBER"])]
     it = it[(it["SSHPRNAMTTYPE"] == "SH") & it["PUTCALL"].isna()]
+    it["CUSIP"] = it["CUSIP"].str.upper().str.zfill(9)
     it["SSHPRNAMT"] = pd.to_numeric(it["SSHPRNAMT"], errors="coerce")
-    g = it.groupby("CUSIP").agg(inst_shares=("SSHPRNAMT", "sum"), n_mgr=("ACCESSION_NUMBER", "nunique")).reset_index()
-    g["date"] = qend
-    log.info("13F %dQ%d: %d filings, %d securities", year, quarter, sub["ACCESSION_NUMBER"].nunique(), len(g))
+    it["VALUE"] = pd.to_numeric(it["VALUE"], errors="coerce") * (1 if qend >= pd.Timestamp(2022, 12, 31) else 1000)
+    pos = it.groupby(["ACCESSION_NUMBER", "CUSIP"], as_index=False)[["SSHPRNAMT", "VALUE"]].sum()
+    g = pos.groupby("CUSIP").agg(inst_shares=("SSHPRNAMT", "sum"), n_mgr=("ACCESSION_NUMBER", "nunique"))
+    m = pos.groupby("ACCESSION_NUMBER")["VALUE"].agg(["size", "sum"])
+    act = m[m["size"].between(ACT_MIN, ACT_MAX) & (m["sum"] >= ACT_VALUE)]
+    p = pos[pos["ACCESSION_NUMBER"].isin(act.index)].copy()
+    p["w"] = p["VALUE"] / p["ACCESSION_NUMBER"].map(act["sum"])
+    p["top"] = p.groupby("ACCESSION_NUMBER")["VALUE"].rank(ascending=False, method="first") <= 10
+    a = p.groupby("CUSIP").agg(n_act=("w", "size"), n_top=("top", "sum"), w_act=("w", "sum"))
+    g = g.join(a).fillna({"n_act": 0, "n_top": 0, "w_act": 0}).reset_index()
+    g["n_all"], g["n_act_all"], g["date"] = len(m), len(act), qend
+    log.info("13F %dQ%d: %d managers (%d concentrated), %d securities", year, quarter, len(m), len(act), len(g))
     return g.rename(columns={"CUSIP": "cusip"})
 
 
-# ---------------------------------------------------------------- orchestration
 def update_day(store: Store, d: dt.date) -> dict:
     fl = store.load("_fetchlog")
     seen = set(zip(pd.to_datetime(fl["date"]).dt.date, fl["code"])) if not fl.empty else set()

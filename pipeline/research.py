@@ -144,7 +144,49 @@ def inst(market: str, *args) -> None:
     log.info("inst %d-%d: %d days stored", y0, y1, n)
 
 
+def f13(market: str, *args) -> None:
+    """us: 13F reports of every quarter y0..y1 with the concentrated-manager columns (dataset f13)."""
+    from .run import mod
+    from .store import Store
+    y0, y1 = int(args[0]), int(args[1])
+    st = Store(market)
+    st.pull()
+    us = mod("us")
+    for y in range(y0, y1 + 1):
+        for q in (1, 2, 3, 4):
+            qend = pd.Timestamp(y, 3 * q, 1) + pd.offsets.MonthEnd(0)
+            if qend < pd.Timestamp(2013, 6, 30) or qend + pd.Timedelta(days=50) > pd.Timestamp.now():
+                continue
+            try:
+                df = us.fetch_13f(y, q)
+                if not df.empty:
+                    st.append("f13", df, keys=("date", "cusip"))
+            except Exception as e:
+                log.warning("13F %dQ%d: %s %s", y, q, type(e).__name__, str(e)[:120])
+        st.push()
+
+
 # ---------------------------------------------------------------- loading
+def liquid_codes(st, min_value: float) -> set:
+    """Codes whose 20-day average traded value ever reached the minimum. The others can never be picked, so leaving
+    them out changes no result and saves memory (a stock still only counts on the days it is liquid enough)."""
+    import glob
+    keep: set = set()
+    files = sorted(glob.glob(str(st.dir / "price_*.parquet"))) + sorted(glob.glob(str(st.dir / "quote_*.parquet")))
+    for f in files:
+        d = pd.read_parquet(f)
+        if not {"close", "volume"} <= set(d.columns):
+            continue
+        v = (d["close"] * d["volume"]).fillna(0)
+        g = v.groupby(d["code"])
+        top = g.max()
+        maybe = top[top >= min_value * 0.8].index
+        d = d.assign(v=v)[d["code"].isin(maybe)].sort_values(["code", "date"])
+        m = d.groupby("code")["v"].rolling(20, min_periods=8).mean().groupby(level=0).max()
+        keep |= set(m[m >= min_value * 0.8].index)
+    return keep
+
+
 def load(market: str):
     from . import strategy as S
     from .prices import bench_series
@@ -152,6 +194,8 @@ def load(market: str):
     from .store import Store
     m, st = mod(market), Store(market)
     st.pull()
+    st.only = liquid_codes(st, S.MIN_VALUE[market])
+    log.info("%s: %d codes were liquid enough at some point", market, len(st.only))
     cut = last_complete_day(market, m.TZ)
     px = st.load("price")
     st._cache["price"] = px[pd.to_datetime(px["date"]) <= pd.Timestamp(cut)]
@@ -569,7 +613,7 @@ def stops(market: str, *args) -> None:
     save(f"stops_{market}.json", res)
 
 
-TASKS = {"probe": probe, "fill": fill, "inst": inst, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
+TASKS = {"probe": probe, "fill": fill, "inst": inst, "f13": f13, "gates": gates, "published": published, "grid": grid, "ml": ml, "stops": stops}
 
 
 def main() -> None:

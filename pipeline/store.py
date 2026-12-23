@@ -34,6 +34,7 @@ class Store:
         self.new_rows: dict[Path, list[pd.DataFrame]] = {}   # rows written by THIS job, per file
         self.replaced: set[Path] = set()                     # files rewritten wholesale (e.g. price rescale)
         self._cache: dict[str, pd.DataFrame] = {}
+        self.only: set | None = None                         # research: load just these codes (saves memory)
 
     # ---------- sync with GitHub Release ----------
     def pull(self) -> None:
@@ -135,7 +136,10 @@ class Store:
             files = sorted(glob.glob(str(self.dir / f"{dataset}_*.parquet")))
             if not files:
                 return pd.DataFrame()
-            self._cache[dataset] = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+            parts = [pd.read_parquet(f) for f in files]
+            if self.only is not None and "code" in parts[0].columns and dataset not in ("bench", "taifex"):
+                parts = [d[d["code"].isin(self.only)] for d in parts]
+            self._cache[dataset] = pd.concat(parts, ignore_index=True)
         df = self._cache[dataset]
         if since is not None and not df.empty and df["date"].min() < pd.Timestamp(since):
             df = df[df["date"] >= pd.Timestamp(since)]           # only copy when there is something to cut

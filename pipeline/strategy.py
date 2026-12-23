@@ -134,13 +134,14 @@ class Sim:
 def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray, score: np.ndarray, n: int,
              start: int = 0, costs: tuple | None = None, ind_cap: float | None = None,
              stop: np.ndarray | None = None, value_weight: np.ndarray | None = None,
-             exposure: np.ndarray | None = None) -> Sim:
+             exposure: np.ndarray | None = None, slip: np.ndarray | None = None) -> Sim:
     """Equal slots of 1/n. On each signal day: sell what fails `keep`, then fill empty slots with the best `score`
     among `can_buy`. Orders execute at the close of the next session. A kept position is left alone (no trimming),
     a slot without a qualified stock stays in cash. `stop[t, j]` sells a holding at the next close between
-    adjustments. `value_weight` (T x N) weighs by size instead of equal slots."""
+    adjustments. `value_weight` (T x N) weighs by size instead of equal slots. `slip` (T x N) replaces the flat
+    slippage with a bigger one for thinly traded stocks."""
     T, N = ctx.px.shape
-    cb, cs = costs or COSTS[ctx.market]
+    cb0, cs0 = costs or COSTS[ctx.market]
     pos = np.zeros(N)
     entry = {}
     cash = 1.0
@@ -156,6 +157,7 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
     def sell(j, t):
         nonlocal cash, traded_value, cost_paid
         v = pos[j]
+        cs = cs0 if slip is None else cs0 - SLIP + slip[t - 1, j]
         cash += v * (1 - cs)
         traded_value += v
         cost_paid += v * cs
@@ -176,6 +178,7 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
                 p = ctx.px[t, j]
                 if not np.isfinite(p) or (lim and ctx.ret[t, j] >= lim):
                     continue                                  # no trade that day, or locked limit-up
+                cb = cb0 if slip is None else cb0 - SLIP + slip[t - 1, j]
                 amt = min(total * want[j] * scale, cash / (1 + cb))
                 if amt <= total * 1e-4:
                     continue
