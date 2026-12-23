@@ -9,10 +9,13 @@ from .strategy import Ctx
 
 DATASET = "live"
 HORIZONS = (20, 60, 120)
+SINCE = pd.Timestamp("2026-12-24")      # the record starts here; lists stored while the rule was still being built do not count
 
 
 def record(store, asof: pd.Timestamp, versions: dict, codes: pd.Index) -> None:
     """Keep the first list published for a day: a later rebuild of the same day must not rewrite history."""
+    if asof < SINCE:
+        return
     have = store.load(DATASET)
     done = set() if have.empty else set(have.loc[pd.to_datetime(have["date"]) == asof, "code"].str.split("|").str[0])
     rows = [{"date": asof, "code": f"{vk}|{codes[j]}", "rank": i + 1, "total": float(v["total"][-1, j])}
@@ -25,14 +28,18 @@ def record(store, asof: pd.Timestamp, versions: dict, codes: pd.Index) -> None:
 def evaluate(store, ctx: Ctx) -> dict:
     """Result of every stored list after 20 / 60 / 120 trading days, bought at the next close, against the fund and the
     average tradable stock. Lists of neighbouring days overlap, so `days` is a count of lists, not of independent tests."""
+    none = {"since": str(SINCE.date()), "days": 0, "v": {}}
     df = store.load(DATASET)
     if df.empty:
-        return {}
+        return none
     df = df.assign(date=pd.to_datetime(df["date"]), v=df["code"].str.split("|").str[0], c=df["code"].str.split("|").str[1])
+    df = df[df["date"] >= SINCE]
+    if df.empty:
+        return none
     col = {c: j for j, c in enumerate(ctx.codes)}
     T = len(ctx.cal)
     b, e = np.cumprod(1 + np.nan_to_num(ctx.bench)), np.cumprod(1 + ctx.ew)
-    out = {"since": str(df["date"].min().date()), "days": int(df["date"].nunique()), "v": {}}
+    out = {"since": str(SINCE.date()), "days": int(df["date"].nunique()), "v": {}}
     for vk, g in df.groupby("v"):
         res = {}
         for h in HORIZONS:
