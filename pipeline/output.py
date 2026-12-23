@@ -31,7 +31,8 @@ REFERENCE = {
     "us": [("inst_own_pct", "13F 機構持股", "%", 1, 1), ("short_interest_pct", "空單占流通股數", "%", 1, 1), ("short_interest_dtc", "空單回補天數", "天", 1, 1),
            ("short_vol_ratio_20", "放空量占成交量", "%", 1, 1), ("ftd_pct_20", "交割失敗占股本", "%", 3, 1), ("insider_buyers_90", "90 日內買進的內部人", "人", 0, 1),
            ("insider_net_buy_90", "內部人 90 日淨買", "", 2, 1)],
-    "cn": [("north_pct", "陸股通持股", "%", 2, 1), ("lhb_inst_60", "龍虎榜機構 60 日淨買（日均成交額的倍數）", "倍", 2, 1),
+    "cn": [("margin_chg_20", "融資餘額 20 日變化", "%", 1, 1), ("margin_amt_ratio", "融資餘額是日均成交額的幾倍", "倍", 1, 1), ("short_qty_chg_20", "融券餘量 20 日變化", "%", 0, 1),
+           ("north_pct", "陸股通持股", "%", 2, 1), ("lhb_inst_60", "龍虎榜機構 60 日淨買（日均成交額的倍數）", "倍", 2, 1),
            ("insider_net_chg", "大股東與董監半年增減持", "%", 2, 1), ("short_dtc", "融券回補天數", "天", 2, 1)],
     "hk": [("south_pct", "港股通（南向）持股", "%", 2, 1), ("south_chg_5", "南向持股 5 日變化", "百分點", 2, 1), ("south_chg_20", "南向持股 20 日變化", "百分點", 2, 1),
            ("short_sell_ratio_20", "沽空占成交量（20 日）", "%", 1, 1), ("short_pos_value_ratio", "淡倉市值是日均成交額的幾倍", "倍", 1, 1), ("short_pos_chg_4w", "淡倉 4 週變化", "%", 1, 1)],
@@ -40,13 +41,13 @@ REFERENCE = {
            ("margin_buy_chg_20", "買殘 20 日變化", "%", 1, 1), ("margin_sell_chg_20", "賣殘 20 日變化", "%", 1, 1)],
 }
 CHARTS = {"tw": ["foreign_net_60", "trust_net_60", "foreign_ratio", "sbl_dtc", "short_margin_ratio", "rev_yoy_3m", "big400_pct"],
-          "us": ["f13_act_share", "inst_own_pct", "short_interest_pct"], "cn": ["margin_amt_ratio", "margin_chg_20", "short_qty_chg_20", "north_pct"],
+          "us": ["f13_act_share", "inst_own_pct", "short_interest_pct"], "cn": ["holders_chg_q", "margin_amt_ratio", "margin_chg_20", "short_qty_chg_20", "north_pct"],
           "hk": ["south_pct", "short_sell_ratio_20", "short_pos_value_ratio"], "jp": ["short_pos_pct", "margin_ratio_jp", "margin_buy_vol"]}
 CHART_SCALE = {"foreign_net_60": 0.01, "trust_net_60": 0.01}           # factor value x scale = the number shown
 CHART_LABELS = {"foreign_net_60": ("外資 60 日買賣超占股本", "%"), "trust_net_60": ("投信 60 日買賣超占股本", "%"), "foreign_ratio": ("外資持股比率", "%"), "sbl_dtc": ("借券賣出回補天數", "天"),
                 "short_margin_ratio": ("券資比", "%"), "rev_yoy_3m": ("近 3 個月營收年增率", "%"), "big400_pct": ("400 張以上大戶持股", "%"),
                 "f13_act_share": ("持有它的集中型投資人比例", "%"), "inst_own_pct": ("13F 機構持股", "%"), "short_interest_pct": ("空單占流通股數", "%"),
-                "margin_amt_ratio": ("融資餘額是日均成交額的幾倍", "倍"), "margin_chg_20": ("融資餘額 20 日變化", "%"), "short_qty_chg_20": ("融券餘量 20 日變化", "%"),
+                "holders_chg_q": ("股東戶數季變化", "%"), "margin_amt_ratio": ("融資餘額是日均成交額的幾倍", "倍"), "margin_chg_20": ("融資餘額 20 日變化", "%"), "short_qty_chg_20": ("融券餘量 20 日變化", "%"),
                 "north_pct": ("陸股通持股", "%"), "south_pct": ("南向持股", "%"), "short_sell_ratio_20": ("沽空占成交量", "%"),
                 "short_pos_value_ratio": ("淡倉是日均成交額的幾倍", "倍"), "short_pos_pct": ("大口空賣餘額", "%"), "margin_ratio_jp": ("信用倍率", "倍"),
                 "margin_buy_vol": ("融資買殘是日均量的幾倍", "倍")}
@@ -163,7 +164,10 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
     mwin, mkt = fs.calendar[-250:], {}
     for nm, ser in fs.market_series.items():
         ser = ser.sort_index()
-        if any(w in nm for w in ("買賣超", "淨", "净", "流入")) and "未平倉" not in nm:       # daily flows: 20-day total
+        weekly = len(ser) > 1 and ser.index.to_series().diff().median() > pd.Timedelta(days=4)
+        if weekly:
+            nm = nm.replace(")", "，每週)")
+        elif any(w in nm for w in ("買賣超", "淨", "流入")) and "未平倉" not in nm:       # daily flows: 20-day total
             ser = ser.rolling(20, min_periods=5).sum()
             nm = nm.replace(")", "，20 日累計)") if ")" in nm else nm + "(20 日累計)"
         ser = ser.reindex(mwin).dropna()
@@ -173,7 +177,8 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
                "ref": [{"k": k, "label": lb, "unit": u, "nd": nd} for k, lb, u, nd, _ in ref],
                "charts": [{"k": n, "label": CHART_LABELS[n][0], "unit": CHART_LABELS[n][1]} for n in names]}
     if res:
-        summary["rule"] = {"n": G.N, "keep": round((1 - G.KEEP) * 100), "exit": round((1 - G.EXIT) * 100), "pass": round(G.PASS * 100), "cap": round(G.IND_CAP * 100),
+        summary["rule"] = {"n": G.N, "keep": round((1 - G.KEEP) * 100), "exit": round((1 - G.EXIT) * 100), "pass": round(G.PASS * 100), "cap": round(G.IND_CAP * 100) if (res["ctx"].ind >= 0).any() else None,      # no industry data, no cap
+                          
                            "anchor": G.ANCHOR[mk], "cost": [round(x, 5) for x in _costs(mk)], "min_value": _min_value(mk), "top": G.TOP_CAP.get(mk), "oos_from": G.OOS_FROM,
                            "bench": _bench(mk)}
         summary["gates"] = {k: {"name": g.name, "ask": g.ask, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": i.why} for i in g.inputs

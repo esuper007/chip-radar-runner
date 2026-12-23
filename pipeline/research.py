@@ -1,7 +1,8 @@
 """One-off tasks on the private data store, run by hand through the `research` workflow.
 
   python -m pipeline.research <task> <market> [args]
-  fill   monthly revenue (tw), shares outstanding (us), benchmark fund prices (every market)
+  fill   monthly revenue (tw), shares outstanding or, with the argument `industry`, industry codes (us), industries (cn),
+         benchmark fund prices (every market)
   inst   tw: 三大法人 history          f13  us: 13F history          ftd  us: fails-to-deliver history (CUSIP -> ticker)
   study  the weekly evidence, written to dist/_research/ instead of the page's folder
 
@@ -27,9 +28,15 @@ def fill(market: str, *args) -> None:
     st.pull()
     prices.update_bench(st)
     st.push()
-    if market == "us":
-        us = mod("us")
-        st.append("shares_hist", us.fetch_shares_history(2013), keys=("date", "cik"))
+    today = pd.Timestamp.today().normalize()
+    if market == "us" and "industry" in args:
+        st.append("sic", mod("us").fetch_sic(today.date(), 4), keys=("date", "cik"))
+        st.push()
+    elif market == "us":
+        st.append("shares_hist", mod("us").fetch_shares_history(2013), keys=("date", "cik"))
+        st.push()
+    if market == "cn":
+        st.append("industry", mod("cn").fetch_industry().assign(date=today))
         st.push()
     if market == "tw":
         mod("tw").update_revenue(st)

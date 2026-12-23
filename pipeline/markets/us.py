@@ -475,7 +475,56 @@ def update_periodic(store: Store, d: dt.date, lookback_days: int = 45) -> None:
             log.exception("US periodic %s failed", name)
 
 
+# SEC industry codes (SIC) -> the sector names shown on the page; the first range that fits wins
+SECTORS = (
+    ("半導體", ((3674, 3674), (3559, 3559))),
+    ("醫療", ((2830, 2836), (3693, 3693), (3821, 3821), (3826, 3826), (3829, 3829), (3840, 3851), (5047, 5047), (5122, 5122), (6324, 6324), (8000, 8099), (8731, 8731))),
+    ("軟體與網路", ((7370, 7379),)),
+    ("硬體與通訊設備", ((3570, 3579), (3660, 3679), (3810, 3829))),
+    ("不動產", ((6500, 6599), (6798, 6798))),
+    ("金融", ((6000, 6799),)),
+    ("能源", ((1200, 1399), (2900, 2999), (4610, 4619), (4922, 4923))),
+    ("公用事業", ((4900, 4999),)),
+    ("零售與批發", ((5000, 5999),)),
+    ("民生消費", ((100, 999), (2000, 2199), (2840, 2844))),
+    ("原物料與化學", ((1000, 1099), (1400, 1499), (2600, 2699), (2800, 2899), (3200, 3399))),
+    ("消費品與休閒", ((2200, 2599), (3000, 3199), (3630, 3659), (3711, 3711), (3714, 3716), (3750, 3751), (3900, 3999), (7000, 7099), (7800, 7999))),
+    ("電信與媒體", ((2700, 2799), (4800, 4899))),
+    ("運輸", ((4000, 4599), (4700, 4799))),
+    ("工業", ((1500, 1799), (3400, 3799))),
+    ("商業服務", ((7200, 7799), (8100, 8999))),
+)
+
+
+def sector(sic) -> str:
+    if not sic or pd.isna(sic):
+        return ""
+    return next((n for n, rs in SECTORS if any(a <= int(sic) <= b for a, b in rs)), "其他")
+
+
+def fetch_sic(d: dt.date, quarters: int) -> pd.DataFrame:
+    """Industry code of every company from the submission list in SEC's quarterly financial statement data sets."""
+    out, q = [], pd.Period(pd.Timestamp(d), "Q")
+    for _ in range(quarters + 1):
+        q -= 1
+        try:
+            b = http_bytes(f"{SEC}/files/dera/data/financial-statement-data-sets/{q.year}q{q.quarter}.zip", retries=2, timeout=300)
+            with zipfile.ZipFile(io.BytesIO(b)) as z:
+                x = pd.read_csv(z.open("sub.txt"), sep="\t", usecols=["cik", "sic"], dtype=str)
+            out.append(x)
+            log.info("SEC industry codes %s: %d filings", q, len(x))
+        except Exception as e:
+            log.warning("SEC industry codes %s: %s", q, type(e).__name__)
+    if not out:
+        return pd.DataFrame()
+    x = pd.concat(out).apply(pd.to_numeric, errors="coerce").dropna().astype("int64").drop_duplicates("cik")       # newest first
+    return x.assign(date=pd.Timestamp(d))
+
+
 def _periodic_universe(store: Store, d: dt.date, lookback_days: int) -> None:
+    sic = store.dates("sic")
+    if not sic or (d - max(sic)).days > 95:
+        store.append("sic", fetch_sic(d, 4 if not sic else 1), keys=("date", "cik"))
     hist = store.dates("shares_hist")
     if not hist or (d - max(hist)).days > 100:          # one-time history, then once per quarter
         store.append("shares_hist", fetch_shares_history(2013 if not hist else d.year - 1), keys=("date", "cik"))
@@ -727,6 +776,10 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     except Exception:
         pass
     meta = u.reindex(codes)[["name", "mkt"]].assign(industry="")
+    sic = store.load("sic")
+    if not sic.empty:
+        last_sic = sic.sort_values("date").drop_duplicates("cik", keep="last").set_index("cik")["sic"]
+        meta["industry"] = u["cik"].reindex(codes).map(last_sic).map(sector).fillna("")
     meta["name"] = meta["name"].map(nice_name, na_action="ignore")
     ms = {}
     if not sv.empty:
