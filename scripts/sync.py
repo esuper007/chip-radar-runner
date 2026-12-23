@@ -1,11 +1,13 @@
 """Helper of the scheduled task that keeps the dashboard page up to date. Runs in the task's own workspace.
 
-  python3 scripts/sync.py refresh [--all] [--minutes 28]   start the daily job of every market whose results are old, wait for it
+  python3 scripts/sync.py refresh [--all]                  start the daily job of every market whose results are old, wait up to 9 minutes
+  python3 scripts/sync.py wait                             wait another 9 minutes
   python3 scripts/sync.py collect OUT PREV                 copy the published results to OUT/data, list the files that changed since
                                                            PREV (= data/_sync.json of the page, "-" if there is none)
-  python3 scripts/sync.py remind OUT WATCH PREFS STATE     text of the reminder + the new state (WATCH, PREFS, STATE: json files or "-")
+  python3 scripts/sync.py remind OUT WATCH PREFS STATE     text of the reminder; the new state is written to OUT/state.json
+                                                           (WATCH, PREFS, STATE: json files or "-")
 
-Exit code 3 = nothing to do. Needs `gh` with access to both repositories. Nothing here prints prices or holdings of others.
+Exit code 3 = nothing to do, 4 = jobs still running. Needs `gh` with access to both repositories. Nothing here prints prices or holdings of others.
 """
 from __future__ import annotations
 
@@ -54,34 +56,54 @@ def asof(d: Path, m: str) -> str:
 
 
 def runs() -> list[dict]:
-    return json.loads(gh("api", f"repos/{RUNNER}/actions/workflows/market-daily.yml/runs?per_page=30"))["workflow_runs"]
+    r = json.loads(gh("api", f"repos/{RUNNER}/actions/workflows/market-daily.yml/runs?per_page=40"))["workflow_runs"]
+    return [{"id": x["id"], "m": x["display_title"].split()[-1], "status": x["status"], "ok": x["conclusion"] == "success", "at": x["created_at"]} for x in r]
 
 
-def refresh(force: bool, minutes: float) -> None:
+def ready_at(m: str, d: dt.date) -> str:
+    """UTC time from which a run can have seen the data of day d."""
+    off, hour = READY[m]
+    return (dt.datetime(d.year, d.month, d.day) + dt.timedelta(hours=hour - off)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def refresh(force: bool) -> None:
     d = fetch_dist()
     have = {m: asof(d, m) for m in MARKETS}
-    old = [m for m in MARKETS if force or have[m] < str(expected(m))]
-    print("資料日", have, "需要更新", old or "無")
-    if not old:
-        sys.exit(3)
-    busy = [r for r in runs() if r["status"] != "completed"]
-    t0 = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if not busy or force:
-        for m in old:
+    log = runs()
+    old = []
+    for m in MARKETS:
+        if not force and have[m] >= str(expected(m)):
+            continue
+        mine = [x for x in log if x["m"] == m]
+        # a holiday: a run after the data was due already finished and found nothing newer
+        if not force and any(x["ok"] and x["at"] >= ready_at(m, expected(m)) for x in mine):
+            continue
+        if not any(x["status"] != "completed" for x in mine):
             gh("api", "-X", "POST", f"repos/{RUNNER}/actions/workflows/market-daily.yml/dispatches", "-f", "ref=main", "-f", f"inputs[market]={m}")
             time.sleep(1)
+        old.append(m)
+    print("資料日", have, "更新中", old or "無")
+    if not old:
+        sys.exit(3)
+    time.sleep(15)
+    wait(9)
+
+
+def wait(minutes: float) -> None:
+    """Exit code 4 = still running, call again."""
     end = time.time() + minutes * 60
-    time.sleep(20)
-    while time.time() < end:
-        r = [x for x in runs() if x["status"] != "completed" or x["created_at"] >= t0]
-        left = [x for x in r if x["status"] != "completed"]
-        if r and not left:
+    while True:
+        r = runs()
+        left = [x["m"] for x in r if x["status"] != "completed"]
+        if not left:
             break
-        time.sleep(30)
-    d2 = fetch_dist()
-    now = {m: asof(d2, m) for m in MARKETS}
-    bad = [x["id"] for x in runs() if x["created_at"] >= t0 and x["conclusion"] not in (None, "success")]
-    print("更新後", now, "失敗的工作", bad or "無", "" if time.time() < end else "（等待逾時，工作可能還在跑）")
+        if time.time() > end:
+            print("還在跑", left)
+            sys.exit(4)
+        time.sleep(20)
+    d = fetch_dist()
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print("更新後資料日", {m: asof(d, m) for m in MARKETS}, "近兩小時失敗的工作", [x["m"] for x in r if x["at"] >= since and not x["ok"]] or "無")
 
 
 def collect(out: Path, prev: str) -> None:
@@ -172,7 +194,9 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
 if __name__ == "__main__":
     c, a = sys.argv[1], sys.argv[2:]
     if c == "refresh":
-        refresh("--all" in a, float(a[a.index("--minutes") + 1]) if "--minutes" in a else 28)
+        refresh("--all" in a)
+    elif c == "wait":
+        wait(9)
     elif c == "collect":
         collect(Path(a[0]), a[1])
     elif c == "remind":
