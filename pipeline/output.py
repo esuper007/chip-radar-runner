@@ -85,12 +85,18 @@ def dump(path: Path, obj) -> None:
     path.write_text(txt)
 
 
-def _pct(a) -> int | None:
-    return int(round(float(a) * 100)) if np.isfinite(a) else None
+def clean(folder: Path, keep: set) -> None:
+    """Files an earlier version of the page used must not stay in the published folder."""
+    if folder.is_dir():
+        for f in folder.iterdir():
+            if f.is_file() and f.name not in keep:
+                f.unlink()
 
 
 def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live: dict | None, study: dict | None) -> dict:
     out_dir, mk = DIST / fs.market, fs.market
+    _pct = G.points
+    clean(out_dir, {"summary.js", "screen.js", "study.json"} | {f"series_{i}.js" for i in range(SHARDS)})
     T = len(fs.calendar) - 1
     t = fs.calendar[T]
     alive = fs.price.iloc[-5:].notna().any()

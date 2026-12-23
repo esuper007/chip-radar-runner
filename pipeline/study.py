@@ -33,11 +33,22 @@ FACTS = {
     "cn": [("x_high", 1), ("x_cost", 1), ("vol_60", -1), ("ret_20", -1), ("holders_chg_q", -1), ("margin_chg_20", -1), ("margin_chg_5", -1),
            ("margin_amt_ratio", 1), ("short_qty_chg_20", -1), ("short_dtc", -1), ("lhb_inst_60", 1), ("insider_net_chg", 1)],
 }
-EXTRA_LABELS = {"x_high": "距一年高點", "x_cost": "高於一年平均成本", "big_flow_20": "外資＋投信買賣超占成交量（20 日）",
-                "big_flow_60": "外資＋投信買賣超占成交量（60 日）", "rev_accel": "營收加速", "rev_yoy_3m": "近 3 個月營收年增率", "rev_yoy": "單月營收年增率",
-                "rev_high": "營收創 12 個月新高", "f13_w_chg": "集中型經理人配置變化", "f13_act_chg": "集中型經理人持有家數變化",
-                "f13_top_chg": "列入前十大持股的家數變化", "f13_breadth_chg": "全部機構持有家數變化", "f13_act_share": "集中型經理人持有比例",
-                "turnover_20": "週轉率"}
+LABELS = {
+    "x_high": "距一年高點", "x_cost": "高於一年平均成本", "vol_60": "近 60 日波動", "ret_20": "近 20 日漲跌", "turnover_20": "週轉率",
+    "foreign_ratio_chg_60": "外資持股比率 60 日變化", "foreign_net_20": "外資 20 日買賣超占股本", "foreign_net_60": "外資 60 日買賣超占股本",
+    "foreign_streak": "外資連買天數", "foreign_ratio": "外資持股比率", "trust_net_20": "投信 20 日買賣超占股本", "trust_net_60": "投信 60 日買賣超占股本",
+    "trust_streak": "投信連買天數", "big_flow_20": "外資＋投信 20 日買賣超占成交量", "big_flow_60": "外資＋投信 60 日買賣超占成交量",
+    "dealer_net_20": "自營商（自行買賣）20 日買賣超", "sbl_ratio": "借券賣出餘額占股本", "sbl_dtc": "借券賣出回補天數", "sbl_chg_20": "借券賣出餘額 20 日變化",
+    "sbl_sell_20": "借券賣出占成交量", "short_margin_ratio": "券資比（軋空）", "short_dtc": "融券回補天數", "margin_use": "融資使用率", "margin_ratio": "融資餘額占股本",
+    "margin_chg_20": "融資餘額 20 日變化", "margin_chg_5": "融資餘額 5 日變化", "daytrade_ratio_20": "當沖占成交量",
+    "rev_accel": "營收加速", "rev_yoy_3m": "近 3 個月營收年增率", "rev_yoy": "單月營收年增率", "rev_high": "營收創 12 個月新高",
+    "f13_w_chg": "集中型經理人配置變化", "f13_act_chg": "集中型經理人持有家數變化", "f13_top_chg": "列入前十大持股的家數變化",
+    "f13_breadth_chg": "全部機構持有家數變化", "f13_act_share": "集中型經理人持有比例", "short_interest_pct": "空單占流通股數",
+    "short_interest_dtc": "空單回補天數", "short_interest_chg": "空單半月變化", "short_vol_ratio_20": "場外放空量占成交量", "ftd_pct_20": "交割失敗占股本",
+    "insider_buyers_90": "90 日內買進的內部人數", "insider_net_buy_90": "內部人 90 日淨買",
+    "holders_chg_q": "股東戶數季變化", "margin_amt_ratio": "融資餘額是日均成交額的幾倍", "short_qty_chg_20": "融券餘量 20 日變化",
+    "lhb_inst_60": "龍虎榜機構 60 日淨買", "insider_net_chg": "大股東與董監半年增減持",
+}
 
 # gates that were considered and left out; the yearly re-choice (walk) may still pick them
 MORE = {
@@ -82,7 +93,7 @@ def facts_table(ctx: S.Ctx, V: dict, split: int, h: int = 60) -> list[dict]:
         q, y = d.groupby([d.index.year, d.index.quarter]).mean(), d.groupby(d.index.year).mean()
         i, o = d[d.index < ctx.cal[split]], d[d.index >= ctx.cal[split]]
         t = S._tstat(q.values, 1)
-        row = {"k": name, "label": EXTRA_LABELS.get(name) or ctx.fs.labels.get(name, name), "sign": sign, "used": name in used,
+        row = {"k": name, "label": LABELS.get(name, name), "sign": sign, "used": name in used,
                "x": round(float(d.mean()), 4), "t": round(t, 2) if t is not None else None, "years": int(len(y)), "pos": int((y > 0).sum()),
                "is": round(float(i.mean()), 4) if len(i) > 20 else None, "oos": round(float(o.mean()), 4) if len(o) > 20 else None,
                "best": round(float(np.nanmean(hi if sign > 0 else lo)), 4), "worst": round(float(np.nanmean(lo if sign > 0 else hi)), 4)}

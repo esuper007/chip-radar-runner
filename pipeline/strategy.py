@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from .common import log
 from .factors import FactorSet, exit_price
 
 # ---------------------------------------------------------------- trading costs (share of traded value)

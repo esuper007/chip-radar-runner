@@ -18,17 +18,17 @@ DATASET_NAMES = {
     "price": "股價", "quote": "收盤行情", "inst": "三大法人", "margin": "融資融券", "sbl": "借券賣出",
     "qfii": "外資持股", "daytrade": "當沖", "tdcc": "集保分級", "insider": "董監持股", "exright": "除權息",
     "tpex_ref": "櫃買參考價", "shortvol": "放空量", "si": "空單餘額", "activist": "13D/13G", "ftd": "交割失敗",
-    "inst13f": "13F 機構持股", "short_pos": "空賣餘額報告", "mtall": "信用殘高", "invtype": "投資部門別",
+    "f13": "13F 機構持股", "revenue": "月營收", "short_pos": "空賣餘額報告", "mtall": "信用殘高", "invtype": "投資部門別",
     "southbound": "港股通持股", "shortsell": "沽空成交", "shortpos": "淡倉申報", "north": "陸股通持股",
     "flow": "主力資金", "lhb": "龍虎榜", "gdhs": "股東戶數", "ggcg": "增減持",
 }
 
 
 # Event-type data: the number of rows per day varies naturally, so "thin days" are not errors.
-EVENT_DATASETS = {"lhb", "ggcg", "gdhs", "activist", "exright", "ftd", "inst13f", "insider13",
+EVENT_DATASETS = {"lhb", "ggcg", "gdhs", "activist", "exright", "ftd", "f13", "insider13", "revenue",
                   "tdcc"}     # tdcc: past weeks are being filled a few stocks at a time, so row counts vary
 # Data published with a known delay (calendar days); judged by staleness instead of missing days.
-EXPECTED_LAG = {"ftd": 35, "inst13f": 150, "si": 20, "tdcc": 10, "shortpos": 16, "short_pos": 10,
+EXPECTED_LAG = {"ftd": 35, "f13": 150, "revenue": 45, "si": 20, "tdcc": 10, "shortpos": 16, "short_pos": 10,
                 "gdhs": 100, "invtype": 14, "insider": 45, "mtall": 4, "margin_cn": 3}
 
 

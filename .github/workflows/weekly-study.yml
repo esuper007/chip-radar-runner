@@ -1,25 +1,25 @@
-name: weekly-model
-# Saturday: full walk-forward backtest (model quality shown on the dashboard) + rebuild.
+name: weekly-study
+# Saturday: the evidence behind the rule (each gate's worth, alternatives, published strategies), shown on the page.
 on:
   schedule:
-    - cron: "0 2 * * 6"   # Sat 10:00 Taipei
+    - cron: "40 1 * * 6"   # Sat 09:40 Taipei
   workflow_dispatch:
     inputs:
-      market: { description: "all / tw / us / jp / hk / cn", default: all, required: true }
+      market: { description: "all / tw / us / cn", default: all, required: true }
 permissions:
   contents: write
 jobs:
   run:
     strategy:
-      max-parallel: 2
+      max-parallel: 3
       fail-fast: false
       matrix:
-        market: ${{ fromJSON((github.event.inputs.market && github.event.inputs.market != 'all') && format('["{0}"]', github.event.inputs.market) || '["tw","us","jp","hk","cn"]') }}
+        market: ${{ fromJSON((github.event.inputs.market && github.event.inputs.market != 'all') && format('["{0}"]', github.event.inputs.market) || '["tw","us","cn"]') }}
     runs-on: ubuntu-latest
     concurrency:
       group: market-${{ matrix.market }}
       cancel-in-progress: false
-    timeout-minutes: 340
+    timeout-minutes: 120
     env:
       # data (Release store + dist branch) lives in a PRIVATE repo; this public repo only has code
       DATA_REPO: ${{ vars.DATA_REPO || 'esuper007/chip-radar' }}
@@ -27,7 +27,7 @@ jobs:
       GH_TOKEN: ${{ secrets.DATA_TOKEN }}
       GH_REPO: ${{ vars.DATA_REPO || 'esuper007/chip-radar' }}
       MARKET: ${{ matrix.market }}
-      LOG_FILE: dist/_logs/${{ matrix.market }}-model.log
+      LOG_FILE: dist/_logs/${{ matrix.market }}-study.log
     steps:
       - name: Check secrets
         run: '[ -n "$DATA_TOKEN" ] || { echo "::error::DATA_TOKEN secret is missing"; exit 1; }'
@@ -37,6 +37,11 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip }
       - run: pip install -r requirements.txt
-      - run: rm -f dist/_logs/$MARKET.log
-      - run: python -m pipeline.run build $MARKET --backtest --train || echo 'build failed (not enough data yet?)'
-      - run: bash scripts/publish_dist.sh
+      - run: rm -f dist/_logs/$MARKET-study.log dist/_logs/$MARKET-model.log
+      - name: Weekly evidence
+        run: python -m pipeline.run study $MARKET
+      - name: Rebuild the page data with it
+        run: python -m pipeline.run build $MARKET
+      - name: Publish dist branch
+        if: always()
+        run: bash scripts/publish_dist.sh

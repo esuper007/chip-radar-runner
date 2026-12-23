@@ -2,6 +2,7 @@
 import numpy as np
 import pandas as pd
 
+from pipeline import gates as G
 from pipeline import strategy as S
 from pipeline.factors import FactorSet
 
@@ -10,7 +11,7 @@ def market(px, name="tw", industry=None):
     cal = pd.bdate_range("2020-01-01", periods=len(px))
     codes = pd.Index([f"c{i}" for i in range(px.shape[1])])
     p = pd.DataFrame(px, index=cal, columns=codes, dtype="float64")
-    fs = FactorSet(name, cal, codes, {}, p, pd.DataFrame({"industry": industry or [""] * len(codes)}, index=codes), {}, {},
+    fs = FactorSet(name, cal, codes, {}, p, pd.DataFrame({"industry": industry or [""] * len(codes)}, index=codes),
                    liquid=pd.DataFrame(True, index=cal, columns=codes))
     S.MIN_AGE = 1
     return S.make_ctx(fs)
@@ -80,6 +81,24 @@ def test_industry_cap():
     sim = S.simulate(ctx, np.array([2]), buy, buy, np.tile(np.arange(N, 0, -1.0), (T, 1)), 4, ind_cap=0.5)
     held = sim.holdings[2]
     assert sorted(held) == [0, 1, 4, 5]
+
+
+def test_halted_is_kept_delisted_is_closed():
+    T = 200
+    px = np.full((T, 3), 100.0)
+    px[50:61, 1] = np.nan                                         # halted for two weeks
+    px[100:, 2] = np.nan                                          # never trades again
+    ctx = market(px)
+    rank = np.where(np.isfinite(px), 0.9, np.nan)
+    k = G.keep_mask(ctx, rank, np.array([20, 55]))
+    assert k[:, 0].all() and k[:, 1].all() and k[:100, 2].all() and not k[100:, 2].any()
+    sim = S.simulate(ctx, np.arange(20, T), np.isfinite(px), k, np.tile([1.0, 2.0, 3.0], (T, 1)), 3, costs=(0, 0))
+    out = [t for t in sim.trades if t[2] == 2]
+    assert len(out) == 1 and out[0][1] == 101 and np.isclose(sim.nav[-1], 1.0)
+
+
+def test_points_agree_with_the_rule():
+    assert [G.points(x) for x in (0.4999, 0.5, 0.8499, 0.85, 1.0, np.float32(0.4), np.nan)] == [49, 50, 84, 85, 99, 40, None]
 
 
 if __name__ == "__main__":

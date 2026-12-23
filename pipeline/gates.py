@@ -68,7 +68,7 @@ GATES = {
         "price": Gate("股價有確認", "股價是不是真的在反映買盤", (HIGH, COST)),
         "calm": Gate("走勢平穩", "漲跌是不是太劇烈", (CALM,)),
         "rev": Gate("營收在成長", "最近公布的月營收有沒有加速", (
-            Inp("rev_accel", 1, "營收加速", "百分點", 1, "近 3 個月年增率比近 12 個月年增率高多少"),
+            Inp("rev_accel", 1, "營收加速", "百分點", 1, "近 3 個月營收年增率，比三個月前的同一個數字高多少"),
             Inp("rev_yoy_3m", 1, "近 3 個月營收年增率", "%", 1, "最近 3 個月合計營收和去年同期比"))),
     },
     "us": {
@@ -104,6 +104,11 @@ NEED = {"us": "f13_w_chg", "cn": "margin_amt_ratio"}     # stocks without this f
 ANCHOR = {"tw": 11, "us": 18, "cn": 11}
 Q_PHASE = {"tw": 0, "us": 1, "cn": 2}       # months of the quarterly version: 0 = Jan/Apr/.., 1 = Feb/May/.., 2 = Mar/Jun/..
 SLIP_TIERS = {"tw": ((100e6, 0.001), (30e6, 0.0015), (0, 0.003))}
+
+
+def points(p) -> int | None:
+    """Percentile as the whole number shown on the page. Cut, not rounded: 50 means the gate is passed, 85 'best 15%'."""
+    return min(99, int(float(p) * 100 + 1e-6)) if np.isfinite(p) else None
 
 
 # ---------------------------------------------------------------- facts, gates, totals
@@ -302,7 +307,7 @@ def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str, n: int = N) -> dict
         row = {"c": str(ctx.codes[j]), "n": nm(j), "d": str(ctx.cal[a].date()), "r": round(float(v), 4)}     # r includes dividends and costs
         if b < 0:
             rk = float(r[j]) if np.isfinite(r[j]) else 0.0
-            row.update({"k": round(rk * 100), "s": "keep" if rk >= KEEP else "next" if rk >= EXIT or not np.isfinite(ctx.px[t, j]) else "sell"})
+            row.update({"k": points(rk), "s": "keep" if rk >= KEEP else "next" if rk >= EXIT or not np.isfinite(ctx.px[t, j]) else "sell"})
             held.append(row)
         elif b >= t - 45:
             row["x"] = str(ctx.cal[b].date())

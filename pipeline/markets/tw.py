@@ -902,35 +902,25 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     fo = W(inst, "foreign").fillna(0) + W(inst, "foreign_dealer").fillna(0)
     tr = W(inst, "trust")
     ds = W(inst, "dealer_self")
-    dh = W(inst, "dealer_hedge")
     has_inst = W(inst, "inst_total").notna()
     fo = fo.where(has_inst)
-    for n in (5, 20, 60):
+    for n in (20, 60):
         f[f"foreign_net_{n}"] = bps(rsum(fo, n))
         f[f"trust_net_{n}"] = bps(rsum(tr, n))
     f["dealer_net_20"] = bps(rsum(ds, 20))
-    f["dealer_hedge_20"] = bps(rsum(dh, 20))
-    f["inst_vol_share_20"] = rsum(fo.fillna(0) + tr.fillna(0) + ds.fillna(0), 20) / rsum(vol, 20).where(lambda x: x > 0) * 100
     f["foreign_streak"] = streak(fo)
-    f["foreign_persist_20"] = rsum((fo > 0).astype("float32").where(has_inst), 20) / 20 * 100   # 近20日外資買超天數%
-    f["foreign_accel"] = f["foreign_net_5"] * 4 - f["foreign_net_20"]                        # 近5日買超速度 vs 20日
     f["trust_streak"] = streak(tr)
-    f["trust_hold_est"] = rsum(tr, 250, 0.3) / sh * 100          # 投信近一年累積持股(估) %
     fr = W(qfii, "foreign_ratio", 5)
     f["foreign_ratio"] = fr
-    f["foreign_ratio_chg_20"] = chg(fr, 20)
     f["foreign_ratio_chg_60"] = chg(fr, 60)
-    f["foreign_room"] = W(qfii, "foreign_cap", 5) - fr
 
     # --- 信用 (margin balances are in lots of 1000 shares)
     mb = W(margin, "margin_bal", 3)      # margin is published at night: carry last value
     sb = W(margin, "short_bal", 3)
     f["margin_ratio"] = mb * 1000 / sh * 100
     f["margin_chg_20"] = pct_chg(mb, 20)
-    f["margin_chg_5"] = pct_chg(mb, 5)
     f["margin_use"] = mb / W(margin, "margin_limit", 3).where(lambda x: x > 0) * 100
     f["short_margin_ratio"] = sb / mb.where(mb > 0) * 100
-    f["short_chg_20"] = pct_chg(sb, 20)
 
     # --- 借券
     sbl_bal = W(sbl, "sbl_bal", 3)
@@ -944,33 +934,20 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     # --- 當沖
     f["daytrade_ratio_20"] = rsum(W(dtr, "daytrade_shares"), 20) / rsum(vol, 20).where(lambda x: x > 0) * 100
 
-    # --- 集保 (weekly -> forward fill up to 8 trading days)
+    # --- 集保 (weekly -> forward fill up to 8 trading days; changes are taken between weekly reports)
     if not tdcc.empty:
-        tw_ = {c: W(tdcc, c, 8) for c in ("big400_pct", "big1000_pct", "retail_pct", "holders",
-                                          "avg_lots_per_holder", "mid_pct")}
-        f["big400_pct"] = tw_["big400_pct"]
-        f["big1000_pct"] = tw_["big1000_pct"]
-        f["retail_pct"] = tw_["retail_pct"]
-        f["holders"] = tw_["holders"]
-        # changes vs N weeks ago, computed on the weekly series then spread to days
+        f["big400_pct"] = W(tdcc, "big400_pct", 8)
         wk = tdcc.sort_values("date")
-        for col, nm in (("big400_pct", "big400"), ("big1000_pct", "big1000"), ("retail_pct", "retail")):
-            for n in (1, 4, 12):
-                wk[f"{nm}_chg_{n}w"] = wk.groupby("code")[col].diff(n)
-        wk["holders_chg_4w"] = wk.groupby("code")["holders"].pct_change(4, fill_method=None) * 100
-        wk["avg_lots_chg_4w"] = wk.groupby("code")["avg_lots_per_holder"].pct_change(4, fill_method=None) * 100
-        for c in [c for c in wk.columns if "_chg_" in c]:
-            f[c] = W(wk, c, 8)
+        for col, nm in (("big400_pct", "big400_chg_4w"), ("retail_pct", "retail_chg_4w")):
+            wk[nm] = wk.groupby("code")[col].diff(4)
+            f[nm] = W(wk, nm, 8)
 
     # --- 董監 (monthly)
     if not ins.empty:
         ins = ins[pd.to_datetime(ins["date"]).dt.day == 1]      # valid snapshots are monthly (資料年月)
         # the month's table is published around the 15th-20th of the next month: it counts from the 21st
         ins = ins.assign(date=pd.to_datetime(ins["date"]) + pd.DateOffset(months=1, days=20)).sort_values("date")
-        ins["insider_net_chg_raw"] = ins.groupby("code")["insider_shares"].diff()
-        f["insider_ratio"] = W(ins, "insider_shares", 70) / sh * 100
         f["insider_pledge_ratio"] = W(ins, "insider_pledge", 70) / W(ins, "insider_shares", 70).where(lambda x: x > 0) * 100
-        f["insider_net_chg"] = W(ins, "insider_net_chg_raw", 70) / sh * 100
 
     # --- 法人買超佔成交量, 外資成交比重
     v20, v60 = rsum(vol, 20).where(lambda x: x > 0), rsum(vol, 60).where(lambda x: x > 0)
@@ -990,18 +967,6 @@ def build_factors(store: Store, since: str = "2012-01-01"):
 
     # --- 價格背景
     f.update(price_context(px, vol, shares))
-
-    # 主力(近似): 法人買超 + 大戶增持 同向；籌碼背離：價跌但法人買
-    f["chip_price_divergence"] = (f["foreign_net_20"].rank(axis=1, pct=True) +
-                                  f["trust_net_20"].rank(axis=1, pct=True)) / 2 - f["ret_20"].rank(axis=1, pct=True)
-
-    # 散戶熱度: day trading, margin growth / usage and retail holders rising together (Barber-Lee-Liu-Odean:
-    # Taiwan day traders lose money in aggregate) - used as a contrarian factor
-    heat = [f[k].rank(axis=1, pct=True) for k in ("daytrade_ratio_20", "margin_chg_20", "margin_use", "retail_chg_4w")
-            if k in f]
-    if heat:
-        f["retail_heat"] = sum(h.fillna(0.5) for h in heat) / len(heat) * 100
-        f["retail_heat"] = f["retail_heat"].where(px.notna())
 
     # shown and ranked: price of NT$10 or more and an average of NT$10m a day (the rule itself asks for more)
     qc = W(quote, "close", 5).fillna(px)
@@ -1036,23 +1001,8 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     if not sbl.empty:
         ms["借券賣出餘額(億股)"] = sbl.groupby("date")["sbl_bal"].sum() / 1e8
 
-    spec = {
-        "inst": [("foreign_net_20", 1), ("foreign_net_60", 1), ("trust_net_20", 1), ("trust_net_60", 1),
-                 ("foreign_ratio_chg_20", 1), ("foreign_streak", 1), ("trust_streak", 1), ("dealer_net_20", 1),
-                 ("foreign_persist_20", 1), ("foreign_accel", 1)],
-        "holders": [("big400_chg_4w", 1), ("big400_chg_12w", 1), ("big1000_chg_4w", 1),
-                    ("retail_chg_4w", -1), ("holders_chg_4w", -1), ("avg_lots_chg_4w", 1)],
-        "margin": [("margin_chg_20", -1), ("margin_ratio", -1), ("margin_use", -1),
-                   ("short_margin_ratio", 1), ("daytrade_ratio_20", -1), ("retail_heat", -1), ("short_dtc", 1)],
-        "short": [("sbl_chg_20", -1), ("sbl_ratio", -1), ("sbl_sell_20", -1), ("sbl_dtc", -1)],
-        "insider": [("insider_net_chg", 1), ("insider_pledge_ratio", -1)],
-    }
-    weights = {"inst": 0.35, "holders": 0.25, "margin": 0.15, "short": 0.15, "insider": 0.10}
-    labels = LABELS
-    series = ["foreign_net_20", "trust_net_20", "foreign_ratio", "big400_pct", "big1000_pct", "retail_pct",
-              "holders", "margin_ratio", "short_margin_ratio", "sbl_ratio", "daytrade_ratio_20", "insider_pledge_ratio"]
     qual += foreign_flow_check(W(qfii, "foreign_shares", 0), fo, sh)
-    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, labels, series, liquid, ms)
+    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.quality = qual
     close = W(quote, "close", 5).fillna(px)
     fs_.raw = trading_context(px, vol, close)
@@ -1070,7 +1020,6 @@ def official_adjusted(C, yc, ya, exr, cal, codes):
     start, Yahoo's adjusted returns fill the gap. Prices are scaled to today's official close.
     Returns (adjusted prices, quality checks).
     """
-    import numpy as np
     checks = []
     F = pd.DataFrame(1.0, index=cal, columns=codes)
     n_off = 0
@@ -1141,41 +1090,7 @@ def foreign_flow_check(fshares, fo, sh):
                  detail=f"比對 {int(ok.values.sum())} 筆，一致比例 {rate:.1%}（容許股本 0.1%；除權、轉換公司債等會造成少量差異）")]
 
 
-LABELS = {
-    "foreign_net_5": "外資5日買賣超(股本bp)", "foreign_net_20": "外資20日買賣超(股本bp)",
-    "foreign_net_60": "外資60日買賣超(股本bp)", "trust_net_5": "投信5日買賣超(股本bp)",
-    "trust_net_20": "投信20日買賣超(股本bp)", "trust_net_60": "投信60日買賣超(股本bp)",
-    "dealer_net_20": "自營商(自行)20日買賣超(股本bp)", "dealer_hedge_20": "自營商(避險)20日買賣超(股本bp)",
-    "inst_vol_share_20": "法人買賣超佔成交量%(20日)", "foreign_streak": "外資連續買(+)/賣(-)天數",
-    "trust_streak": "投信連續買(+)/賣(-)天數", "trust_hold_est": "投信近一年累積持股(估)%",
-    "foreign_ratio": "外資持股比%", "foreign_ratio_chg_20": "外資持股比20日變化(pp)",
-    "foreign_ratio_chg_60": "外資持股比60日變化(pp)", "foreign_room": "外資可投資空間(pp)",
-    "margin_ratio": "融資餘額佔股本%", "margin_chg_20": "融資餘額20日增減%", "margin_chg_5": "融資餘額5日增減%",
-    "margin_use": "融資使用率%", "short_margin_ratio": "券資比%", "short_chg_20": "融券餘額20日增減%",
-    "sbl_ratio": "借券賣出餘額佔股本%", "sbl_chg_20": "借券賣出餘額20日變化(pp)",
-    "sbl_sell_20": "借券賣出佔成交量%(20日)", "daytrade_ratio_20": "當沖比%(20日)",
-    "big400_pct": "400張以上大戶持股%", "big1000_pct": "1000張以上大戶持股%", "retail_pct": "50張以下散戶持股%",
-    "holders": "集保股東人數", "big400_chg_1w": "400張大戶週變化(pp)", "big400_chg_4w": "400張大戶4週變化(pp)",
-    "big400_chg_12w": "400張大戶12週變化(pp)", "big1000_chg_1w": "1000張大戶週變化(pp)",
-    "big1000_chg_4w": "1000張大戶4週變化(pp)", "big1000_chg_12w": "1000張大戶12週變化(pp)",
-    "sbl_dtc": "借券回補天數", "short_dtc": "融券回補天數", "retail_heat": "散戶熱度(0-100)",
-    "foreign_persist_20": "近20日外資買超天數%", "foreign_accel": "外資買超加速度",
-    "retail_chg_1w": "散戶週變化(pp)", "retail_chg_4w": "散戶4週變化(pp)", "retail_chg_12w": "散戶12週變化(pp)",
-    "holders_chg_4w": "股東人數4週變化%", "avg_lots_chg_4w": "人均持股4週變化%",
-    "insider_ratio": "董監持股%", "insider_pledge_ratio": "董監質押比%", "insider_net_chg": "董監持股月變化(股本%)",
-    "ret_20": "20日漲跌%", "ret_60": "60日漲跌%", "ret_250": "一年漲跌%", "vol_60": "年化波動%",
-    "dist_52w_high": "距52週高點%", "turnover_20": "日均週轉率%", "chip_price_divergence": "籌碼價格背離度",
-}
-
-
 # ================================================================ market interface
-KEY_FACTORS = ["foreign_net_5", "foreign_net_20", "trust_net_5", "trust_net_20", "foreign_streak", "trust_streak",
-               "foreign_ratio", "foreign_ratio_chg_20", "trust_hold_est", "big400_pct", "big400_chg_4w",
-               "big1000_chg_4w", "retail_chg_4w", "holders_chg_4w", "margin_chg_20", "margin_use",
-               "short_margin_ratio", "sbl_ratio", "sbl_chg_20", "daytrade_ratio_20", "insider_pledge_ratio",
-               "insider_net_chg", "ret_20", "ret_60", "ret_250"]
-
-
 def symbols(store: Store) -> dict[str, str]:
     uni = store.load("universe")
     if uni.empty:
@@ -1212,7 +1127,7 @@ def backfill_day(store: Store, d: dt.date) -> dict:
         except Exception as e:
             log.warning("exright %s: %s", first, e)
     return res
-FRESHNESS_DATASETS = ["price", "quote", "inst", "margin", "sbl", "qfii", "daytrade", "tdcc", "insider", "exright", "tpex_ref"]
+FRESHNESS_DATASETS = ["price", "quote", "inst", "margin", "sbl", "qfii", "revenue", "daytrade", "tdcc", "insider", "exright", "tpex_ref"]
 
 
 SOURCES = {
@@ -1222,6 +1137,7 @@ SOURCES = {
     "margin": ("證交所 MI_MARGN／櫃買中心融資融券餘額", True),
     "sbl": ("證交所 TWT93U／櫃買中心借券賣出餘額", True),
     "qfii": ("證交所 MI_QFIIS／櫃買中心外資持股", True),
+    "revenue": ("公開資訊觀測站 每月營業收入", True),
     "daytrade": ("證交所 TWTB4U 當日沖銷", True),
     "tdcc": ("集保結算所 股權分散表（開放資料 1-5）", True),
     "insider": ("證交所／櫃買中心 OpenAPI 董監持股與質押（公開資訊觀測站）", True),

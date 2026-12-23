@@ -146,7 +146,6 @@ def fetch_ggcg() -> pd.DataFrame:
     df = _ak().stock_ggcg_em(symbol="全部")
     log_fields_once("ggcg", df.columns)
     c_dir = _pick(df, "增减")
-    c_qty = _pick(df, "变动数量") or _pick(df, "数量")
     c_date = _pick(df, "公告日") or _pick(df, "变动截止日") or _pick(df, "日期")
     c_pct = _pick(df, "占总股本比例") or _pick(df, "占流通股比例")
     out = pd.DataFrame({"code": _norm_code(df[_pick(df, "代码")]),
@@ -416,7 +415,7 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, streak, trading_context, wide
+    from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide
 
     s = pd.Timestamp(since)
     price, mg, fl, lhb, gd, gg = (store.load(x, s) for x in ("price", "margin", "flow", "lhb", "gdhs", "ggcg"))
@@ -438,13 +437,8 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     if not fl.empty:
         a20 = rsum(amount, 20, 0.3).where(lambda x: x > 0)
         f["main_flow_20"] = rsum(W(fl, "flow_main"), 20, 0.3) / a20 * 100
-        f["main_flow_5"] = rsum(W(fl, "flow_main"), 5, 0.4) / (rsum(amount, 5, 0.4)).where(lambda x: x > 0) * 100
-        f["small_flow_20"] = rsum(W(fl, "flow_s"), 20, 0.3) / a20 * 100
-        f["main_streak"] = streak(W(fl, "flow_main"))
     if not nb.empty:
         f["north_pct"] = W(nb, "north_pct", 5)
-        f["north_chg_5"] = chg(f["north_pct"], 5)
-        f["north_chg_20"] = chg(f["north_pct"], 20)
     if not lhb.empty:
         f["lhb_inst_60"] = rsum(since_start(W(lhb, "lhb_inst_net").fillna(0), lhb), 60, 0) / (rsum(amount, 60) / 60).where(lambda x: x > 0)
     if not gd.empty:                                      # counts from the day it was published, not the count date
@@ -460,36 +454,19 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     if not dl.empty and "name" in meta:                 # delisted stocks are not in today's list: name them
         nm = dl.drop_duplicates("code", keep="last").set_index("code")["name"]
         miss = meta["name"].isna() & meta.index.isin(nm.index)
-        meta.loc[miss, "name"] = nm.reindex(meta.index[miss]).values + "(已下市)"
+        meta.loc[miss, "name"] = nm.reindex(meta.index[miss]).values + "（已下市）"
         meta.loc[miss, "mkt"] = [("SSE" if c.startswith("6") else "SZSE") for c in meta.index[miss]]
         meta["industry"] = meta["industry"].fillna("")
     ms = {}
     if not mg.empty:
-        ms["两融融资余额(亿元)"] = mg.groupby("date")["margin_bal"].sum() / 1e8
+        ms["融資餘額(億人民幣)"] = mg.groupby("date")["margin_bal"].sum() / 1e8
     if not fl.empty:
-        ms["主力净流入(亿元)"] = fl.groupby("date")["flow_main"].sum() / 1e8
-    spec = {"inst": [("main_flow_20", 1), ("main_flow_5", 1), ("main_streak", 1), ("lhb_inst_60", 1),
-                     ("north_chg_5", 1), ("north_chg_20", 1)],
-            "holders": [("holders_chg_q", -1), ("small_flow_20", -1)],
-            "margin": [("margin_chg_20", -1), ("margin_amt_ratio", -1), ("short_qty_chg_20", -1), ("short_dtc", -1)],
-            "insider": [("insider_net_chg", 1)]}
-    weights = {"inst": 0.4, "holders": 0.25, "margin": 0.2, "insider": 0.15}
-    series = ["north_pct", "main_flow_20", "small_flow_20", "margin_amt_ratio", "holders_chg_q"]
-    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+        ms["主力資金淨流入(億人民幣)"] = fl.groupby("date")["flow_main"].sum() / 1e8
+    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.raw = trading_context(px, vol, close)
     return fs_
 
 
-LABELS = {"north_pct": "陆股通(北向)持股%", "north_chg_5": "北向持股5日变化(pp)", "north_chg_20": "北向持股20日变化(pp)",
-          "margin_amt_ratio": "融资余额/日均成交额(天)", "margin_chg_20": "融资余额20日变化%",
-          "margin_chg_5": "融资余额5日变化%", "short_qty_chg_20": "融券余量20日变化%", "short_dtc": "融券回补天数",
-          "main_flow_20": "主力20日净流入(成交额%)", "main_flow_5": "主力5日净流入(成交额%)",
-          "small_flow_20": "小单(散户)20日净流入(成交额%)", "main_streak": "主力连续流入(+)/流出(-)天数",
-          "lhb_inst_60": "龙虎榜机构60日净买(日均额倍数)", "holders_chg_q": "股东户数最近一期变化%",
-          "insider_net_chg": "大股东/高管半年净增减持(股本%)", "ret_20": "20日涨跌%", "ret_60": "60日涨跌%",
-          "ret_250": "一年涨跌%", "vol_60": "年化波动%", "dist_52w_high": "距52周高点%"}
-KEY_FACTORS = ["north_pct", "north_chg_20", "main_flow_5", "main_flow_20", "main_streak", "small_flow_20", "lhb_inst_60", "margin_chg_20",
-               "margin_amt_ratio", "short_qty_chg_20", "holders_chg_q", "insider_net_chg", "ret_20", "ret_60", "ret_250"]
 FRESHNESS_DATASETS = ["price", "north", "margin", "flow", "lhb", "gdhs", "ggcg"]
 
 

@@ -24,7 +24,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 
-from ..common import http_bytes, http_get, http_json, log, num, weekdays, ymd
+from ..common import http_bytes, http_get, http_json, log, num, ymd
 from ..store import Store
 
 MARKET = "us"
@@ -253,7 +253,6 @@ def _form4_rows(path: str) -> list[dict]:
             continue
         sh = num(t.findtext("transactionAmounts/transactionShares/value")) or 0
         px = num(t.findtext("transactionAmounts/transactionPricePerShare/value")) or 0
-        plan = (t.findtext("transactionCoding/equitySwapInvolved") or "")  # placeholder field
         out.append(dict(code=sym, owner=owner, buy=code == "P", shares=sh, value=sh * px, officer=is_officer))
     return out
 
@@ -600,17 +599,38 @@ def symbols(store: Store) -> dict[str, str]:
     return {c: c.replace(".", "-") for c in u["code"] if c not in funds}
 
 
+KEEP_CAPS = re.compile(r"^[A-Z&]{1,3}$")
+WORDS = set("INC CO LTD THE NEW AIR OIL GAS ONE KEY BIO RED SUN SEA WAY LAB ICE CAR FOX CAP NET TOP BAY SKY ART PRO MAN DAY BIG ELI".split())
+
+
+def nice_name(s) -> str:
+    """'WATERS CORP /DE/' -> 'Waters Corp'. The SEC list writes many names in capitals and adds the state."""
+    s = re.sub(r"\s*[\\/]+\s*[A-Za-z]{2,3}\s*[\\/]*\s*$", "", str(s or "")).strip()
+    if not re.search(r"[A-Z]{4}", s) or re.search(r"[a-z]{3}", s):
+        return s
+
+    def word(w: str) -> str:
+        k = w.strip(".,()").upper()
+        if k in ("OF", "AND", "FOR"):
+            return w.lower()
+        if KEEP_CAPS.match(k) and k not in WORDS:
+            return w
+        w = "-".join(x[:1] + x[1:].lower() for x in w.split("-"))
+        w = re.sub(r"^(O'|Mc)([a-z])", lambda m: m.group(1) + m.group(2).upper(), w)
+        return w
+    return " ".join(word(w) for w in s.split())
+
+
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, trading_context, wide
-    from ..prices import later_splits, today_shares, traded_close
+    from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide
+    from ..prices import later_splits, today_shares
 
     s = pd.Timestamp(since)
     price = store.load("price", s)
     sv = store.load("shortvol", s)
     si = store.load("si", s)
     ins = store.load("insider", s)
-    act = store.load("activist", s)
     ftd = store.load("ftd", s)
     f13 = store.load("f13", s)
     uni = store.load("universe")
@@ -657,7 +677,6 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     # FINRA short volume ratio (off-exchange short selling share)
     shv, tot = W(sv, "short_vol"), W(sv, "total_vol")
     f["short_vol_ratio_20"] = rsum(shv, 20) / rsum(tot, 20).where(lambda x: x > 0) * 100
-    f["short_vol_ratio_chg"] = f["short_vol_ratio_20"] - f["short_vol_ratio_20"].shift(20)
     # short interest
     if not si.empty:
         si_w = W(si, "si", 15)
@@ -675,24 +694,14 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         mcap = W(price, "close") * sh
         f["insider_net_buy_90"] = (rsum(bv, 63, 0) - rsum(sv_, 63, 0)) / mcap.where(mcap > 0) * 1e4
         f["insider_buyers_90"] = rsum(since_start(W(ins, "ins_buyers").fillna(0), ins), 63, 0)
-        f["insider_net_chg"] = f["insider_net_buy_90"] / 100  # in % of mcap, for signal flags
-    # activist 13D (subject company CIK -> ticker)
-    if not act.empty:
-        cik2t = u.reset_index().drop_duplicates("cik").set_index("cik")["code"]
-        a = act.assign(code=act["cik"].map(cik2t)).dropna(subset=["code"])
-        f["activist_13d_90"] = rsum(since_start(W(a, "n_13d").fillna(0), act), 63, 0)
     # 13F institutional ownership (quarterly, CUSIP -> ticker via FTD map)
     if not f13.empty and not ftd.empty:
         cmap = ftd.dropna(subset=["cusip", "code"]).sort_values("date").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
         q = f13.assign(code=f13["cusip"].map(cmap)).dropna(subset=["code"])
         q = q.groupby(["date", "code"]).agg(inst_shares=("inst_shares", "sum"), n_mgr=("n_mgr", "sum")).reset_index()
         q = today_shares(q.sort_values("date"), "inst_shares", k)
-        q["n_mgr_chg"] = q.groupby("code")["n_mgr"].pct_change(fill_method=None) * 100
-        q["inst_sh_chg"] = q.groupby("code")["inst_shares"].pct_change(fill_method=None) * 100
         lag = 70  # 13F appears ~45 days after quarter end; ffill a full quarter
         f["inst_own_pct"] = W(q, "inst_shares", lag).shift(32) / sh * 100
-        f["inst_own_chg_q"] = W(q, "inst_sh_chg", lag).shift(32)
-        f["inst_holders_chg_q"] = W(q, "n_mgr_chg", lag).shift(32)
     if not f13.empty and not ftd.empty and "w_act" in f13:
         f.update(f13_factors(f13, ftd, cal, codes))
     f.update(price_context(px, vol, shares))
@@ -708,6 +717,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     except Exception:
         pass
     meta = u.reindex(codes)[["name", "mkt"]].assign(industry="")
+    meta["name"] = meta["name"].map(nice_name, na_action="ignore")
     ms = {}
     if not sv.empty:
         g = sv.groupby("date")
@@ -716,35 +726,13 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         g = ins.groupby("date")
         ms["內部人淨買(百萬美元)"] = (g["ins_buy_value"].sum() - g["ins_sell_value"].sum()) / 1e6
 
-    spec = {
-        "inst": [("inst_own_chg_q", 1), ("inst_holders_chg_q", 1)],
-        "insider": [("insider_net_buy_90", 1), ("insider_buyers_90", 1)],
-        "short": [("short_interest_pct", -1), ("short_interest_chg", -1), ("short_interest_dtc", -1), ("short_vol_ratio_20", -1),
-                  ("short_vol_ratio_chg", -1), ("ftd_pct_20", -1)],
-        "holders": [("activist_13d_90", 1)],
-    }
-    weights = {"inst": 0.35, "insider": 0.25, "short": 0.3, "holders": 0.10}
-    series = ["short_interest_pct", "short_interest_dtc", "short_vol_ratio_20", "insider_net_buy_90",
-              "inst_own_pct", "ftd_pct_20"]
-    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, spec, weights, LABELS, series, liquid, ms)
+    fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.raw = trading_context(px, vol, W(price, "close"))
     fs_.raw["mcap"] = (W(price, "close") * sh).astype("float32")
     return fs_
 
 
-LABELS = {
-    "short_vol_ratio_20": "場外放空量比%(20日)", "short_vol_ratio_chg": "放空量比20日變化(pp)",
-    "short_interest_pct": "空單佔流通股%", "short_interest_chg": "空單半月變化%", "short_interest_dtc": "回補天數",
-    "ftd_pct_20": "交割失敗佔股本%(最近半月)", "insider_net_buy_90": "內部人90日淨買(市值bp)",
-    "insider_buyers_90": "內部人90日買進人次", "insider_net_chg": "內部人淨買(市值%)",
-    "activist_13d_90": "90日內13D申報數", "inst_own_pct": "13F機構持股%", "inst_own_chg_q": "13F機構持股季變化%",
-    "inst_holders_chg_q": "13F持有機構數季變化%", "ret_20": "20日漲跌%", "ret_60": "60日漲跌%",
-    "ret_250": "一年漲跌%", "vol_60": "年化波動%", "dist_52w_high": "距52週高點%", "turnover_20": "日均週轉率%",
-}
-KEY_FACTORS = ["inst_own_pct", "inst_own_chg_q", "inst_holders_chg_q", "insider_net_buy_90", "insider_buyers_90",
-               "short_interest_pct", "short_interest_chg", "short_interest_dtc", "short_vol_ratio_20",
-               "ftd_pct_20", "activist_13d_90", "ret_20", "ret_60", "ret_250"]
-FRESHNESS_DATASETS = ["price", "shortvol", "si", "insider", "activist", "ftd", "f13"]
+FRESHNESS_DATASETS = ["price", "f13", "si", "shortvol", "insider", "ftd"]
 
 
 SOURCES = {
@@ -752,7 +740,6 @@ SOURCES = {
     "shortvol": ("FINRA Reg SHO 每日放空量", True),
     "si": ("FINRA 空單餘額（半月）", True),
     "insider": ("SEC EDGAR Form 4／內部人交易資料集", True),
-    "activist": ("SEC EDGAR 13D/13G 申報索引", True),
     "ftd": ("SEC 交割失敗資料", True),
     "f13": ("SEC Form 13F 資料集", True),
     "shares": ("SEC XBRL 流通股數", True),

@@ -14,7 +14,6 @@ import json
 import time
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from .common import drain_checks, log, parse_date, today_in, weekdays
