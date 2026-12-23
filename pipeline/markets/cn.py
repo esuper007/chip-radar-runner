@@ -187,6 +187,31 @@ def fetch_universe() -> pd.DataFrame:
     return out
 
 
+# 證監會行業分類 -> short names in traditional Chinese
+INDUSTRY = dict(x.split(" ") for x in (
+    "A01 農業,A02 林業,A03 畜牧業,A04 漁業,A05 農業服務,B06 煤炭,B07 石油天然氣,B08 黑色金屬礦,B09 有色金屬礦,B10 非金屬礦,B11 採礦服務,C13 農產加工,C14 食品,"
+    "C15 酒與飲料,C17 紡織,C18 服裝,C19 皮革製鞋,C20 木材加工,C21 家具,C22 造紙,C23 印刷,C24 文教用品,C25 石油加工,C26 化學原料,C27 醫藥,C28 化學纖維,C29 橡膠塑料,"
+    "C30 建材,C31 鋼鐵,C32 有色金屬,C33 金屬製品,C34 通用設備,C35 專用設備,C36 汽車,C37 鐵路船舶航太,C38 電氣機械,C39 電子通信設備,C40 儀器儀表,C41 其他製造,"
+    "C42 廢棄物利用,C43 設備維修,D44 電力,D45 燃氣,D46 水務,E47 房屋建築,E48 土木工程,E49 建築安裝,E50 建築裝飾,F51 批發,F52 零售,G53 鐵路,G54 公路,G55 水運,"
+    "G56 航空,G57 管道運輸,G58 裝卸代理,G59 倉儲,G60 郵政快遞,H61 住宿,H62 餐飲,I63 電信廣播,I64 網路服務,I65 軟體與資訊服務,J66 銀行,J67 證券,J68 保險,J69 其他金融,"
+    "K70 房地產,L71 租賃,L72 商務服務,M73 研發服務,M74 專業技術服務,M75 科技推廣,N76 水利,N77 環保,N78 公共設施,O79 居民服務,O80 維修服務,O81 其他服務,P82 教育,"
+    "P83 教育,Q83 醫療服務,Q84 醫療服務,R85 新聞出版,R86 影視,R87 文化藝術,R88 體育,R89 娛樂,S90 綜合").split(","))
+
+
+def fetch_industry() -> pd.DataFrame:
+    import baostock as bs
+    bs.login()
+    rs, rows = bs.query_stock_industry(), []
+    while rs.error_code == "0" and rs.next():
+        rows.append(rs.get_row_data())
+    f = list(rs.fields)
+    bs.logout()
+    log_fields_once("baostock-industry", f)
+    x = pd.DataFrame(rows, columns=f)
+    out = pd.DataFrame({"code": _norm_code(x["code"]), "industry": x["industry"].str[:3].map(INDUSTRY).fillna("")})
+    return out[out["code"].fillna("").str.match(CODE_RE) & (out["industry"] != "")]
+
+
 def margin_done(store: Store) -> set:
     """Dates where BOTH exchanges' margin detail is stored (a day with only SSE is re-fetched)."""
     m = store.load("margin")
@@ -219,7 +244,15 @@ def daily(store: Store, d: dt.date) -> dict:
         uni["date"] = pd.Timestamp(d)
         store.append("universe", uni)
     except Exception as e:
-        log.error("cn universe: %s", e)
+        log.error("cn universe: %s", type(e).__name__)
+    have = store.dates("industry")
+    if not have or (d - max(have)).days >= 28:
+        try:
+            ind = fetch_industry()
+            store.append("industry", ind.assign(date=pd.Timestamp(d)))
+            res["industry"] = len(ind)
+        except Exception as e:
+            log.error("cn industry: %s", type(e).__name__)
     return res
 
 
@@ -413,6 +446,9 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     liquid = (rsum(amount, 20) / 20 >= 30_000_000) & px.notna()
     u = uni.sort_values("date").drop_duplicates("code", keep="last").set_index("code") if not uni.empty else pd.DataFrame()
     meta = u.reindex(codes)[["name", "industry", "mkt"]] if not u.empty else pd.DataFrame(index=codes)
+    ind = store.load("industry")
+    if not ind.empty:
+        meta["industry"] = ind.sort_values("date").drop_duplicates("code", keep="last").set_index("code")["industry"].reindex(codes)
     dl = store.load("delisted")
     if not dl.empty and "name" in meta:                 # delisted stocks are not in today's list: name them
         nm = dl.drop_duplicates("code", keep="last").set_index("code")["name"]

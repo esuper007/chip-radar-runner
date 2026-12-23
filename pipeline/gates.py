@@ -27,7 +27,7 @@ KEEP = 0.85            # on an adjustment day a holding stays if its total perce
 EXIT = 0.40            # on any other day it is replaced once 60% of the market is better
 PASS = 0.50            # a gate is passed when the stock is better than half of the market
 IND_CAP = 0.30
-OOS_FROM = "2021-01-01"      # the years from here on were only used to check the rule
+OOS_FROM = "2021-01-01"      # results before and after this day are shown separately
 START = 260                  # trading days of history needed first (one-year high, one-year cost)
 SOFT = 0.5             # ranking also covers stocks down to this share of the minimum traded value, so that a holding is
                        # not thrown out because its volume dips a little; buying needs the full minimum

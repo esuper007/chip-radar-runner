@@ -177,7 +177,8 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
                "ref": [{"k": k, "label": lb, "unit": u, "nd": nd} for k, lb, u, nd, _ in ref],
                "charts": [{"k": n, "label": CHART_LABELS[n][0], "unit": CHART_LABELS[n][1]} for n in names]}
     if res:
-        summary["rule"] = {"n": G.N, "keep": round((1 - G.KEEP) * 100), "exit": round((1 - G.EXIT) * 100), "pass": round(G.PASS * 100), "cap": round(G.IND_CAP * 100),
+        summary["rule"] = {"n": G.N, "keep": round((1 - G.KEEP) * 100), "exit": round((1 - G.EXIT) * 100), "pass": round(G.PASS * 100), "cap": round(G.IND_CAP * 100) if (res["ctx"].ind >= 0).any() else None,      # no industry data, no cap
+                          
                            "anchor": G.ANCHOR[mk], "cost": [round(x, 5) for x in _costs(mk)], "min_value": _min_value(mk), "top": G.TOP_CAP.get(mk), "oos_from": G.OOS_FROM,
                            "bench": _bench(mk)}
         summary["gates"] = {k: {"name": g.name, "ask": g.ask, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": i.why} for i in g.inputs
