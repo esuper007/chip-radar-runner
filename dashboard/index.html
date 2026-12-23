@@ -137,6 +137,7 @@ details{margin-top:12px} summary{cursor:pointer;color:var(--accent);font-size:14
   .cards td.pl{flex:1 1 100%;order:4}
   .cards td[data-l]::before{content:attr(data-l) " ";color:var(--muted);font-size:12.5px}
   .cards td.g .gv{margin-right:0}
+  .cards tr.me{background:var(--accent-soft);margin-inline:-8px;padding-inline:8px} .cards tr.me td{background:none}
   table{font-size:13.5px} #modelBody th,#modelBody td{padding-left:6px;padding-right:6px}
 }
 
@@ -356,9 +357,11 @@ const onSeg = (id, f) => { $(id).onclick = e => { const k = e.target.closest("bu
 const SIZES = [["20", "20 檔"], ["10", "10 檔"]], FREQS = [["M", "每月"], ["Q", "每季"]];
 const line = (t, x) => `<div><b>${t}</b><span class="t">${x}</span></div>`;
 const kpi = xs => `<div class="kpi">${xs.map(([t, v, s]) => `<div><span>${t}</span><strong class="nw">${v}</strong><span>${s}</span></div>`).join("")}</div>`;
-const lost = (ys, bn) => { const a = (ys || []).filter(y => y.b != null); return `${a.length} 年中有 ${a.filter(y => y.p < y.b).length} 年輸給${bn}`; };
+const sp = t => /^[A-Za-z]/.test(t) ? " " + t : t;                      // a space between Chinese and a Latin name
+const moves = (a, b) => [a ? `賣 ${a} 檔` : "", b ? `買 ${b} 檔` : ""].filter(Boolean).join("、");
+const lost = (ys, bn) => { const a = (ys || []).filter(y => y.b != null); return `${a.length} 年中有 ${a.filter(y => y.p < y.b).length} 年輸給${sp(bn)}`; };
 const RISK = (f, ys, bn) => [["扣成本年化報酬", pc(f.ann), `${bn} ${pc(f.ann_b)}`], ["年化超額", num(r0((f.ann - f.ann_b) * 100, 1), 1) + "%", lost(ys, bn)],
-  ["最大回檔", pc(f.mdd), `${bn} ${pc(f.mdd_b)}`], ["相對指數最慘落後", pc(f.rdd), `和${bn}比，從領先最多時算起`]];
+  ["最大回檔", pc(f.mdd), `${bn} ${pc(f.mdd_b)}`], ["相對指數最慘落後", pc(f.rdd), `和${sp(bn)} 比，從領先最多時算起`.replace(/([^A-Za-z]) 比/, "$1比")]];
 const coreLine = b => { const c = b.core; if (!c) return ""; const t = `模型目前 ${pc(c.w, 0)}，${esc(sum().rule.bench.name)}約 ${pc(c.k, 0)}`; return line(esc(c.n), c.do === "sell" ? `賣掉一部分，調回 ${pc(c.k, 0)}（${t}）` : c.do === "buy" ? `用換股剩下的錢補買（${t}）` : `${t}，調整日才動`); };
 const tick = x => `<button class="tick" data-open="${esc(x.c)}">${S.m === "us" ? esc(x.c) : `${esc(x.n)} <span class="muted">${esc(x.c)}</span>`}</button>`;
 function renderNow(){
@@ -369,7 +372,7 @@ function renderNow(){
   const lag = behind(s.asof), [ny, nm, nd] = b.next.split("-").map(Number), gone = new Date(ny, nm - 1, nd) < today0();
   const mine = WL.items.filter(x => x.m === S.m).map(x => rowOf(x.c)).filter(r => r && kOf(r) != null), out = mine.filter(r => kOf(r) < 100 - R.exit), wait = mine.filter(r => kOf(r) >= 100 - R.exit && kOf(r) < 100 - R.keep);
   el.innerHTML = `<div class="ctrl"><span>依據${seg("segV", Object.entries(s.v).map(([k, x]) => [k, x.name]), verKey())}</span><span>名單檔數${seg("segN", SIZES, S.n)}</span><span>調整頻率${seg("segF", FREQS, S.freq)}</span></div>
-  <div class="today"><div><p class="say">${lag ? `${day(s.asof)}收盤後的結論：` : ""}${move ? `${lag ? "" : "下一個交易日收盤："}賣 ${sell.length} 檔、買 ${b.buys.length} 檔` : b.today ? `${lag ? "" : "今天是"}調整日，持股不用換` : lag ? "不用動" : "今天不用動"}</p>${lag ? `<p class="txt lag">資料停在 ${day(s.asof)}，已經落後 ${lag} 個平日（國定假日也算在內）。先更新資料，再照著做。</p>` : ""}
+  <div class="today"><div><p class="say">${lag ? `${day(s.asof)}收盤後的結論：` : ""}${move ? `${lag ? "" : "下一個交易日收盤："}${moves(sell.length, b.buys.length)}` : b.today ? `${lag ? "" : "今天是"}調整日，持股不用換` : lag ? "不用動" : "今天不用動"}</p>${lag ? `<p class="txt lag">資料停在 ${day(s.asof)}，已經落後 ${lag} 個平日（國定假日也算在內）。先更新資料，再照著做。</p>` : ""}
     <div class="orders">${sell.length ? line("要賣", sell.map(tick).join("")) : ""}${b.buys.length ? line("要買", b.buys.map(tick).join("")) : ""}${coreLine(b)}
       ${line("照規則持有的人", `模型持有 ${b.held.length} 檔，下次調整日 ${day(b.next)}${gone ? "，已經過了" : ""}${next.length && !b.today ? `，目前有 ${next.length} 檔到時會賣：${next.map(tick).join("")}` : ""}`)}
       ${line("現在才要開始", `${c0 ? `先買${esc(c0.n)} ${pc(c0.w, 0)}，其餘的錢` : ""}從買進名單第一名往下買，每檔放 ${pc(each, c0 ? 1 : 0)} 資金，買滿 ${S.n} 檔`)}
@@ -393,7 +396,7 @@ function renderBuy(){
   const ST = {keep:["go", "續抱"], next:["wait", "調整日賣"], sell:["out", "隔天賣"], none:["wait", "沒有評分"]};
   $("modelNote").textContent = `完全照規則做的帳，${S.freq === "M" ? "每月" : "每季"}調整一次，上次 ${day(b.last)}，下次 ${day(b.next)}`;
   const nm = h => `<td class="l el">${one(h)}</td>`, cr = b.core;
-  $("modelBody").innerHTML = `<div><h3>持有中 ${b.held.length} 檔${cr ? `，加上${esc(cr.n)}` : ""}</h3><div class="scroll"><table><thead><tr><th class="l">股票</th><th>報酬</th><th>占比</th><th>總分</th><th class="l">狀態</th><th>買進日</th></tr></thead><tbody>${cr ? `<tr class="me" data-c="${esc(cr.c)}" tabindex="0">${nm(cr)}<td class="${tone(cr.r)}">${sg(cr.r)}</td><td>${pc(cr.w)}</td><td>${kOf(rowOf(cr.c)) ?? "—"}</td><td class="l"><span class="pill go">照指數比重</span></td><td class="nw">${near(cr.d)}</td></tr>` : ""}${b.held.map(h => `<tr data-c="${esc(h.c)}" tabindex="0">${nm(h)}<td class="${tone(h.r)}">${sg(h.r)}</td><td>${pc(h.w)}</td><td>${h.k ?? "—"}</td><td class="l"><span class="pill ${ST[h.s][0]}">${ST[h.s][1]}</span></td><td class="nw">${near(h.d)}</td></tr>`).join("")}</tbody></table></div></div>
+  $("modelBody").innerHTML = `<div><h3>持有中 ${b.held.length} 檔${cr ? `，加上${esc(cr.n)}` : ""}</h3><div class="scroll"><table><thead><tr><th class="l">股票</th><th>報酬</th><th>占比</th><th>總分</th><th class="l">狀態</th><th>買進日</th></tr></thead><tbody>${cr ? `<tr class="me" data-c="${esc(cr.c)}" tabindex="0">${nm(cr)}<td class="${tone(cr.r)}">${sg(cr.r)}</td><td>${pc(cr.w)}</td><td>${kOf(rowOf(cr.c)) ?? "—"}</td><td class="l"><span class="pill go">照指數</span></td><td class="nw">${near(cr.d)}</td></tr>` : ""}${b.held.map(h => `<tr data-c="${esc(h.c)}" tabindex="0">${nm(h)}<td class="${tone(h.r)}">${sg(h.r)}</td><td>${pc(h.w)}</td><td>${h.k ?? "—"}</td><td class="l"><span class="pill ${ST[h.s][0]}">${ST[h.s][1]}</span></td><td class="nw">${near(h.d)}</td></tr>`).join("")}</tbody></table></div></div>
     <div><h3>最近兩個月賣出 ${b.closed.length} 檔</h3>${b.closed.length ? `<div class="scroll"><table><thead><tr><th class="l">股票</th><th>報酬</th><th>買進日</th><th>賣出日</th></tr></thead><tbody>${b.closed.map(h => `<tr data-c="${esc(h.c)}" tabindex="0">${nm(h)}<td class="${tone(h.r)}">${sg(h.r)}</td><td class="nw">${near(h.d)}</td><td class="nw">${near(h.x)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="small">沒有賣出</p>`}<p class="small" style="margin-top:8px">報酬含股息，已扣手續費、稅和滑價。</p></div>`;
   // worst totals
   const st = s.study?.v?.[verKey()]?.states?.f?.["60"]?.all;
@@ -507,7 +510,7 @@ function renderProof(){
   const row = (t, q) => q ? `<tr><td class="l nw">${t}<small class="muted" style="display:block">${q.from.slice(0, 7)} 至 ${q.to.slice(0, 7)}</small></td><td><b>${pc(q.ann)}</b></td><td>${pc(q.ann_b)}</td><td>${pc(q.ann_ew)}</td><td><b>${pc(q.mdd)}</b></td><td>${pc(q.mdd_b)}</td><td><b>${pc(q.rdd)}</b></td><td><b>${num(q.ir, 2)}</b></td><td>${num(q.sharpe, 2)}</td><td>${num(q.sharpe_b, 2)}</td></tr>` : "";
   const ys = (p.years || []).filter(y => y.b != null), lag = ys.filter(y => y.p < y.b).length, t = p.trades || {}, cap = R.cap ? `，同產業最多 ${Math.ceil(R.cap / 100 * S.n)} 檔` : "", D = sv.drop, base = p20.full;
   const swap = D ? v.gates.map(g => [g, D[g]?.[S.freq]?.full]).filter(([, x]) => x && x.ann > base.ann + .01 && x.mdd < base.mdd - .05).map(([g, x]) => `「${s.gates[g].name}」讓年化少 ${num((x.ann - base.ann) * 100, 1)}%，換到最大回檔從 ${num(-x.mdd * 100, 0)}% 縮小到 ${num(-base.mdd * 100, 0)}%。`).join("") : "";
-  const drow = (n, x, c) => `<tr${c ? ` class="me"` : ""}><td class="l">${n}</td><td>${pc(x.full.ann)}</td><td>${c ? "—" : sg(x.full.ann - base.ann)}</td><td>${pc(x.full.mdd)}</td><td>${pc(x.full.rdd)}</td><td>${num(x.full.ir, 2)}</td><td>${pc(x.oos?.ann)}</td></tr>`;
+  const drow = (n, x, c) => `<tr${c ? ` class="me"` : ""}><td class="l nw">${n}</td><td>${pc(x.full.ann)}</td><td>${c ? "—" : sg(x.full.ann - base.ann)}</td><td>${pc(x.full.mdd)}</td><td>${pc(x.full.rdd)}</td><td>${num(x.full.ir, 2)}</td><td>${pc(x.oos?.ann)}</td></tr>`;
   const now = [...(Object.values(s.v)[0]?.gates || [])].sort().join(), fixed = w?.sharpe?.picks && [...Object.values(w.sharpe.picks), ...Object.values(w.ann.picks)].every(x => [...x].sort().join() === now);
   let picks = "";
   if (w?.sharpe?.picks && w.names){ const all = [...Object.values(w.sharpe.picks), ...Object.values(w.ann.picks)], c = Object.keys(w.names).map(k => [w.names[k], all.filter(x => x.includes(k)).length / all.length]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]); picks = `被挑中的比例：${c.map(([n, q]) => `${n} ${pc(q, 0)}`).join("、")}。`; }
@@ -546,7 +549,7 @@ function renderMix(){
   const ns = ms.reduce((a, m) => a + sells(m).length, 0), nb = ms.reduce((a, m) => a + bk[m].buys.length, 0), name = (m, h) => `<span>${esc(m === "us" ? h.c : h.n)} <small class="muted">${m === "us" ? "" : esc(h.c)}</small></span>`;
   const todo = m => { const a = sells(m), b = bk[m].buys, c = bk[m].core; return [a.length ? `<span>賣</span>${a.map(h => name(m, h)).join("、")}` : "", b.length ? `<span>買</span>${b.map(h => name(m, h)).join("、")}` : "", c?.do ? `<span>${esc(c.n)}${c.do === "sell" ? "調回" : "補到"} ${pc(c.k, 0)}</span>` : ""].filter(Boolean).join("<span>；</span>") || "<span>不用動</span>"; };
   $("mixNow").innerHTML = `<div class="ctrl"><span>資金比重${seg("segS", Object.entries(x.splits).map(([k, q]) => [k, splitName(k, q)]), S.split)}</span><span>名單檔數${seg("segN2", SIZES, S.n)}</span><span>調整頻率${seg("segF2", FREQS, S.freq)}</span><span>台股依據${seg("segV2", Object.entries(tw.v).map(([k, q]) => [k, q.name]), verKey("tw"))}</span></div>
-  <div class="today"><div><p class="say">${late.length ? `${late.map(mName).join("、")}的資料不是最新` : ns + nb ? `下一個交易日收盤：賣 ${ns} 檔、買 ${nb} 檔` : "今天不用動"}</p>${late.length ? `<p class="txt lag">${late.map(m => `${mName(m)}停在 ${day(S.sum[m].asof)}，落後 ${behind(S.sum[m].asof, m)} 個平日`).join("；")}（國定假日也算在內）。先更新資料，再照著做。</p>` : ""}
+  <div class="today"><div><p class="say">${late.length ? `${late.map(mName).join("、")}的資料不是最新` : ns + nb ? `下一個交易日收盤：${moves(ns, nb)}` : "今天不用動"}</p>${late.length ? `<p class="txt lag">${late.map(m => `${mName(m)}停在 ${day(S.sum[m].asof)}，落後 ${behind(S.sum[m].asof, m)} 個平日`).join("；")}（國定假日也算在內）。先更新資料，再照著做。</p>` : ""}
     <div class="orders">${ms.map(m => line(`${mName(m)} ${+S.sum[m].asof.slice(5, 7)}/${+S.sum[m].asof.slice(8)}`, todo(m))).join("")}
       ${line("下次調整日", ms.map(m => `<span>${mName(m)} ${day(bk[m].next)}</span>`).join(""))}
       ${line("三個市場的比重", `每月第一個交易日看一次，某個市場偏離 ${x.band} 個百分點以上才調回。照這樣做，模型現在是${ms.map(m => `${mName(m)[0]} ${pc(r.now.w[m], 0)}`).join("、")}${r.now.last ? `，上次調回是 ${esc(r.now.last)}` : ""}`)}</div></div>

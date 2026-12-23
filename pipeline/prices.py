@@ -5,12 +5,14 @@ Stored as dataset `price`: date, code, adj_close, close, volume.
 from __future__ import annotations
 
 import datetime as dt
+import io
+import re
 import time
 
 import numpy as np
 import pandas as pd
 
-from .common import log
+from .common import http_bytes, log
 from .store import Store
 
 import logging as _logging
@@ -136,25 +138,97 @@ def update_bench(store: Store, years_back: int = 14) -> None:
 
 
 FX = {"USDTWD": "TWD=X", "USDCNY": "CNY=X"}
+# daily rates against the US dollar since 1993: open data of Taiwan's central bank (data.gov.tw 6563, updated once a month)
+CBC_FX = "https://www.cbc.gov.tw/public/data/OpenData/經研處/BP01D01.csv"
+FED_FX = "https://fred.stlouisfed.org/graph/fredgraph.csv"          # the Federal Reserve's noon rates, one week behind
+
+
+def _day(s) -> pd.Timestamp:
+    """20151201, 2015/12/01, 2015M12D01, 1041201 or 104/12/01"""
+    n = re.findall(r"\d+", str(s))
+    if len(n) == 1 and len(n[0]) in (6, 7, 8):
+        n = [n[0][:-4], n[0][-4:-2], n[0][-2:]]
+    if len(n) < 3:
+        return pd.NaT
+    y, m, d = (int(v) for v in n[:3])
+    return pd.to_datetime(f"{y + 1911 if y < 1911 else y}-{m:02d}-{d:02d}", errors="coerce")
+
+
+def _fx_table(raw: bytes, names: dict[str, str]) -> pd.DataFrame:
+    """Long table (date, code, rate) from a csv whose first column is the day. names: {code: text in the column's title}"""
+    for enc in ("utf-8-sig", "cp950"):
+        try:
+            txt = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise ValueError("unknown encoding")
+    df = pd.read_csv(io.StringIO(txt), dtype=str)
+    df.columns = [str(c).strip() for c in df.columns]
+    day = df.iloc[:, 0].map(_day)
+    out = []
+    for code, text in names.items():
+        col = [c for c in df.columns if text in re.sub(r"\s", "", c)]
+        if not col:
+            raise ValueError(f"no column {text}; columns are {list(df.columns)[:24]}")
+        r = pd.to_numeric(df[col[0]].str.replace(",", ""), errors="coerce")
+        out.append(pd.DataFrame({"date": day, "code": code, "rate": r}))
+    x = pd.concat(out, ignore_index=True).dropna()
+    return x[x["rate"] > 0].drop_duplicates(["date", "code"], keep="last")
+
+
+def official_fx(since: dt.date) -> pd.DataFrame:
+    """Daily rates of an official source. Yahoo's series is not good enough for the past: from November 2015 to February 2016
+    its Taiwan dollar is 2.7% off, and before 2017 it moves three times as much from day to day as the real one."""
+    for name, url, params, names in (
+            ("central bank of Taiwan", CBC_FX, None, {"USDTWD": "NTD/USD", "USDCNY": "CNY/USD"}),
+            ("Federal Reserve", FED_FX, {"id": "DEXTAUS,DEXCHUS", "cosd": since.isoformat()}, {"USDTWD": "DEXTAUS", "USDCNY": "DEXCHUS"})):
+        try:
+            x = _fx_table(http_bytes(url, params, retries=2), names)
+            x = x[x["date"] >= pd.Timestamp(since)]
+            n = x.groupby("code").size()
+            if len(n) == len(names) and n.min() > 200 * (dt.date.today().year - since.year - 1):
+                log.info("exchange rates from the %s: %d and %d days, last %s", name, n["USDTWD"], n["USDCNY"], x["date"].max().date())
+                return x
+            log.warning("exchange rates from the %s: only %s days", name, n.to_dict())
+        except Exception as e:
+            log.warning("exchange rates from the %s: %s %s", name, type(e).__name__, e)
+    return pd.DataFrame(columns=["date", "code", "rate"])
 
 
 def update_fx(store: Store, years_back: int = 14) -> None:
-    """Daily exchange rates for the portfolio of three markets (pipeline/mix.py). Whole history every time."""
+    """Daily exchange rates for the portfolio of three markets (pipeline/mix.py): official rates, and Yahoo only for the last
+    days that they do not have yet."""
     today = dt.date.today()
-    df = download(FX, today.replace(year=today.year - years_back, day=1), today - dt.timedelta(days=1))
-    out = []
-    for c, g in df.groupby("code"):
+    since = today.replace(year=today.year - years_back, day=1)
+    old = store.load("fx")
+    kept = old[old["src"] == "official"] if "src" in old.columns else pd.DataFrame()
+    off = official_fx(since).assign(src="official")
+    if len(off) < 0.9 * len(kept):
+        off = kept
+    last = off["date"].max() if len(off) else None
+    start = last.date() - dt.timedelta(days=30) if last is not None else since
+    out = [off]
+    df = download(FX, start, today - dt.timedelta(days=1))
+    for c, g in df.groupby("code") if len(df) else []:
         x = g.assign(date=pd.to_datetime(g["date"])).drop_duplicates("date", keep="last").set_index("date")["close"].sort_index()
         near = x.rolling(11, center=True, min_periods=3).median()
         x = x[(x / near - 1).abs() < 0.03]                       # Yahoo's currency series has stray quotes
-        out.append(pd.DataFrame({"date": x.index, "code": c, "rate": x.values}))
-        log.info("exchange rate %s: %d days, %d stray quotes left out", c, len(x), len(near) - len(x))
-    new = pd.concat(out, ignore_index=True) if out else pd.DataFrame()
-    old = store.load("fx")
+        if last is not None:
+            o = off[off["code"] == c].set_index("date")["rate"]
+            both = (x / o.reindex(x.index)).dropna()
+            log.info("exchange rate %s: Yahoo differs from the official rate by %.2f%% (median of %d days)", c, 100 * abs(both.median() - 1) if len(both) else float("nan"), len(both))
+            x = x[x.index > last]
+        out.append(pd.DataFrame({"date": x.index, "code": c, "rate": x.values, "src": "yahoo"}))
+        log.info("exchange rate %s: %d days from Yahoo", c, len(x))
+    new = pd.concat([d for d in out if len(d)], ignore_index=True) if any(len(d) for d in out) else pd.DataFrame()
     if new.empty or new["code"].nunique() < len(FX) or (not old.empty and len(new) < 0.9 * len(old)):
         log.warning("exchange rates: only %d rows (had %d), keeping the stored series", len(new), len(old))
         return
-    store.rewrite("fx", new)
+    if last is None:
+        log.warning("exchange rates: no official source could be read, the whole history is Yahoo's")
+    store.rewrite("fx", new[["date", "code", "rate", "src"]])
 
 
 def fx_series(store: Store) -> dict | None:

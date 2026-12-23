@@ -139,15 +139,16 @@ def test_us_company_sizes():
     assert list(x["code"]) == ["BRK-B", "BRK-B", "AAPL", "BFB"]                      # BFB is a listed code of its own here
 
 
-def test_exchange_rates_without_stray_quotes(monkeypatch):
+def test_exchange_rates(monkeypatch):
     import pandas as pd
 
     from pipeline import prices
     ix = pd.bdate_range("2026-01-01", periods=40)
     usd, cny = pd.Series(32.0, index=ix), pd.Series(7.0, index=ix)
-    usd.iloc[20] = 3.2
+    usd.iloc[20] = 3.2                                                # a stray quote
     df = pd.concat([pd.DataFrame({"date": ix, "code": c, "close": s.values}) for c, s in (("USDTWD", usd), ("USDCNY", cny))])
     monkeypatch.setattr(prices, "download", lambda *a, **k: df)
+    none = pd.DataFrame(columns=["date", "code", "rate"])
 
     class Fake:
         kept = pd.DataFrame()
@@ -158,6 +159,25 @@ def test_exchange_rates_without_stray_quotes(monkeypatch):
         def rewrite(self, _, d):
             self.kept = d
     st = Fake()
+    monkeypatch.setattr(prices, "official_fx", lambda since: none)     # no official source: Yahoo, without the stray quote
     prices.update_fx(st)
     r = prices.fx_series(st)
     assert set(r["usd"]) == {32.0} and abs(r["cny"][0] - 32 / 7) < 1e-3 and len(r["d"]) == 40
+    off = pd.concat([pd.DataFrame({"date": ix[:30], "code": c, "rate": v}) for c, v in (("USDTWD", 31.0), ("USDCNY", 6.9))])
+    monkeypatch.setattr(prices, "official_fx", lambda since: off)      # official rates, and Yahoo only after their last day
+    prices.update_fx(st)
+    assert prices.fx_series(st)["usd"] == [31.0] * 30 + [32.0] * 10
+    monkeypatch.setattr(prices, "official_fx", lambda since: none)     # not readable today: the stored official rates stay
+    prices.update_fx(st)
+    assert prices.fx_series(st)["usd"] == [31.0] * 30 + [32.0] * 10
+
+
+def test_official_rate_table():
+    from pipeline import prices
+    names = {"USDTWD": "NTD/USD", "USDCNY": "CNY/USD"}
+    txt = "期間,新台幣 NTD/USD,日圓JPY/USD,人民幣CNY/USD\n{}\n"
+    for enc, day in (("utf-8-sig", "20151201"), ("cp950", "2015/12/01"), ("utf-8", "1041201"), ("cp950", "2015M12D01"), ("cp950", "104/12/1")):
+        x = prices._fx_table(txt.format(f"{day},32.750,123.1,6.3973\n20151202,-,1,6.4").encode(enc), names)
+        assert x["rate"].tolist() == [32.75, 6.3973, 6.4] and str(x["date"].iloc[0].date()) == "2015-12-01"
+    x = prices._fx_table(b"observation_date,DEXTAUS,DEXCHUS\n2015-12-01,32.75,6.3973\n2015-12-25,.,\n", {"USDTWD": "DEXTAUS", "USDCNY": "DEXCHUS"})
+    assert len(x) == 2
