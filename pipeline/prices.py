@@ -135,6 +135,37 @@ def update_bench(store: Store, years_back: int = 14) -> None:
     store.rewrite("bench", df[["date", "code", "adj_close"]])
 
 
+FX = {"USDTWD": "TWD=X", "USDCNY": "CNY=X"}
+
+
+def update_fx(store: Store, years_back: int = 14) -> None:
+    """Daily exchange rates for the portfolio of three markets (pipeline/mix.py). Whole history every time."""
+    today = dt.date.today()
+    df = download(FX, today.replace(year=today.year - years_back, day=1), today - dt.timedelta(days=1))
+    out = []
+    for c, g in df.groupby("code"):
+        x = g.assign(date=pd.to_datetime(g["date"])).drop_duplicates("date", keep="last").set_index("date")["close"].sort_index()
+        near = x.rolling(11, center=True, min_periods=3).median()
+        x = x[(x / near - 1).abs() < 0.03]                       # Yahoo's currency series has stray quotes
+        out.append(pd.DataFrame({"date": x.index, "code": c, "rate": x.values}))
+        log.info("exchange rate %s: %d days, %d stray quotes left out", c, len(x), len(near) - len(x))
+    new = pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+    old = store.load("fx")
+    if new.empty or new["code"].nunique() < len(FX) or (not old.empty and len(new) < 0.9 * len(old)):
+        log.warning("exchange rates: only %d rows (had %d), keeping the stored series", len(new), len(old))
+        return
+    store.rewrite("fx", new)
+
+
+def fx_series(store: Store) -> dict | None:
+    """{"d": days, "usd": Taiwan dollars per US dollar, "cny": Taiwan dollars per yuan}"""
+    df = store.load("fx")
+    if df.empty:
+        return None
+    x = df.assign(date=pd.to_datetime(df["date"])).pivot_table(index="date", columns="code", values="rate").sort_index().ffill().dropna()
+    return {"d": [str(d.date()) for d in x.index], "usd": [round(v, 4) for v in x["USDTWD"]], "cny": [round(v, 4) for v in x["USDTWD"] / x["USDCNY"]]}
+
+
 def fund_series(symbols: list[str], years_back: int = 13) -> dict[str, pd.Series]:
     """Total-return history of a few funds (comparison only, not stored)."""
     today = dt.date.today()

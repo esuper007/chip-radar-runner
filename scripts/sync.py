@@ -123,14 +123,15 @@ def collect(out: Path, prev: str) -> None:
     data = out / "data"
     shutil.rmtree(data, ignore_errors=True)
     files, asofs = {}, {}
-    for m in MARKETS:
+    for m in [*MARKETS, "mix"]:                             # mix = the three markets as one portfolio
         for f in sorted((d / m).glob("*.js")):
             json.loads(f.read_text())                       # must be valid JSON: the page cannot read anything else
             t = data / m / f.name
             t.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(f, t)
             files[f"data/{m}/{f.name}"] = hashlib.sha256(f.read_bytes()).hexdigest()
-        asofs[m] = asof(d, m)
+        if m in MARKETS:
+            asofs[m] = asof(d, m)
     changed = [k for k, v in files.items() if old.get(k) != v]
     gone = [k for k in old if k not in files]
     (data / "_sync.json").write_text(json.dumps({"synced_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "asof": asofs, "files": files}))
@@ -151,6 +152,7 @@ def load(p: str) -> dict:
 def remind(out: Path, watch: str, prefs: str, state: str) -> None:
     items, pref, seen = load(watch).get("items", []), load(prefs), load(state)
     freq = pref.get("freq") if pref.get("freq") in ("M", "Q") else "M"
+    size = pref.get("n") if pref.get("n") in ("20", "10") else "20"
     msg, new = [], {"markets": {}}
     for m, name in MARKETS.items():
         s = json.loads((out / "data" / m / "summary.js").read_text())
@@ -170,11 +172,14 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
             vk = vk if vk in s["v"] else next(iter(s["v"]))
             rows = {r["c"]: r for r in json.loads((out / "data" / m / "screen.js").read_text())["rows"]}
             nm = lambda c, n: c if m == "us" else f"{n} {c}"
-            b, R = s["v"][vk]["book"][freq], s["rule"]
+            b, R = s["v"][vk]["book"][freq + size], s["rule"]
             if s["asof"] != was.get("asof"):
                 sell = [h for h in b["held"] if h["s"] == "sell"]
                 if sell or b["buys"]:
                     lines.append(f"模型下一個交易日收盤：賣 {'、'.join(nm(h['c'], h['n']) for h in sell) or '無'}；買 {'、'.join(nm(h['c'], h['n']) for h in b['buys']) or '無'}")
+                k = b.get("core") or {}
+                if k.get("do"):
+                    lines.append(f"{nm(k['c'], k['n'])} 目前 {k['w']:.0%}，指數約 {k['k']:.0%}：" + ("賣掉多的部分" if k["do"] == "sell" else "換股剩下的錢拿來補買"))
                 left = (dt.date.fromisoformat(b["next"]) - dt.date.fromisoformat(s["asof"])).days
                 if 0 < left <= 4 and was.get("next") != b["next"]:
                     lines.append(f"{b['next']} 是調整日，當天收盤後看新名單")
@@ -185,6 +190,8 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
                 cur["next"] = was.get("next")
             waiting = []
             for c in mine:
+                if c == (R.get("core") or {}).get("c"):                          # always held at index weight, whatever its total
+                    continue
                 r = rows.get(c)
                 k = (r or {}).get("k", {}).get(vk, [None])[0]
                 st = "none" if k is None else "keep" if k >= 100 - R["keep"] else "wait" if k >= 100 - R["exit"] else "out"

@@ -33,12 +33,25 @@ COSTS = {
 LIMIT_UP = {"tw": 0.095, "cn": 0.095}          # a close this far up is usually locked limit-up: the order would not fill
 # smallest average daily traded value (local currency) for a stock to be on the list
 MIN_VALUE = {"tw": 30e6, "us": 10e6, "cn": 100e6, "hk": 20e6, "jp": 200e6}
-TRADING_DAYS = 252
 MIN_AGE = 250                                   # trading days of history before a stock is ranked: a one-year high needs a year, and
                                                 # right after a listing every holder count changes for reasons that say nothing
 
 
+CORE_BAND = 0.02                                # the index-weight holding is only traded when it is off by more than this
+
+
 # ---------------------------------------------------------------- helpers
+def years(cal: pd.DatetimeIndex, lo: int, hi: int) -> float:
+    """Calendar years between two positions. A year has about 243 sessions in Taiwan and China, 252 in the US: counting
+    sessions as if every market had 252 makes yearly returns look better than they are."""
+    return max((cal[hi] - cal[lo]).days, 1) / 365.25
+
+
+def per_year(cal: pd.DatetimeIndex) -> float:
+    """Sessions in a calendar year of this market."""
+    return (len(cal) - 1) / years(cal, 0, len(cal) - 1)
+
+
 def pct_rank(a: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """Cross-sectional percentile rank (0-1] of every row among `mask`; NaN stays NaN."""
     df = pd.DataFrame(np.where(mask, a, np.nan))
@@ -129,19 +142,23 @@ class Sim:
     trades: list                       # (entry day, exit day or -1, column, net return)
     holdings: dict                     # signal day -> columns held after that adjustment
     n_avg: float
+    weight: np.ndarray = None          # share of the portfolio in every column on the last day
 
 
 def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray, score: np.ndarray, n: int,
              start: int = 0, costs: tuple | None = None, ind_cap: float | None = None,
              stop: np.ndarray | None = None, value_weight: np.ndarray | None = None,
-             exposure: np.ndarray | None = None, slip: np.ndarray | None = None, forced: dict | None = None) -> Sim:
+             exposure: np.ndarray | None = None, slip: np.ndarray | None = None, forced: dict | None = None,
+             core: tuple | None = None) -> Sim:
     """Equal slots of 1/n. On each signal day: sell what fails `keep`, then fill empty slots with the best `score`
     among `can_buy`. Orders execute at the close of the next session; what cannot trade that day (halted, locked at the
     daily limit) is not executed. A kept position is left alone (no trimming),
     a slot without a qualified stock stays in cash. `stop[t, j]` sells a holding at the next close between
     adjustments. `value_weight` (T x N) weighs by size instead of equal slots. `slip` (T x N) replaces the flat
     slippage with a bigger one for thinly traded stocks. `forced` {signal day: columns to hold, None = change nothing}
-    replaces the decision of days whose orders were already published: later corrections of old data must not change them."""
+    replaces the decision of days whose orders were already published: later corrections of old data must not change them.
+    `core` = (column, target weight per day, adjustment days): one stock that is always held at that weight and is not one of
+    the n; the slots share the rest. On an adjustment day it is bought or trimmed back when it is off by more than CORE_BAND."""
     T, N = ctx.px.shape
     cb0, cs0 = costs or COSTS[ctx.market]
     pos = np.zeros(N)
@@ -157,6 +174,7 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
     lim = LIMIT_UP.get(ctx.market)
     traded = np.isfinite(ctx.px)
     last_trade = np.where(traded.any(axis=0), T - 1 - np.argmax(traded[::-1], axis=0), -1)
+    cj, cw, cdays = (core[0], core[1], {int(x) for x in core[2]}) if core else (-1, None, set())
 
     def sellable(j, t):
         """A halted stock and one locked limit-down cannot be sold that day; a delisted one is closed at its last price."""
@@ -164,52 +182,68 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
             return True
         return traded[t, j] and not (lim and ctx.ret[t, j] <= -lim)
 
-    def sell(j, t):
+    def buyable(j, t):
+        """No order fills without a trade that day, or when the stock is locked limit-up."""
+        return traded[t, j] and not (lim and ctx.ret[t, j] >= lim)
+
+    def sell(j, t, v=None):
+        """The whole position, or a part of it worth v."""
         nonlocal cash, traded_value, cost_paid
-        v = pos[j]
+        part = v is not None and v < pos[j]
+        v = v if part else pos[j]
         cs = cs0 if slip is None else cs0 - SLIP + slip[t - 1, j]
         cash += v * (1 - cs)
         traded_value += v
         cost_paid += v * cs
+        if part:
+            entry[j] = (entry[j][0], entry[j][1] * (1 - v / pos[j]))
+            pos[j] -= v
+            return
         e = entry.pop(j)
         trades.append((e[0], t, int(j), v * (1 - cs) / e[1] - 1))
         pos[j] = 0.0
 
+    def buy(j, t, amt, total):
+        nonlocal cash, traded_value, cost_paid
+        cb = cb0 if slip is None else cb0 - SLIP + slip[t - 1, j]
+        amt = min(amt, cash / (1 + cb))
+        if amt <= total * 1e-4:
+            return
+        pos[j] += amt
+        cash -= amt * (1 + cb)
+        traded_value += amt
+        cost_paid += amt * cb
+        entry[j] = (entry[j][0], entry[j][1] + amt * (1 + cb)) if j in entry else (t, amt * (1 + cb))
+
     for t in range(first, T):
         pos *= 1 + ctx.ret[t]
         if pending is not None:
-            want, scale = pending
+            want, scale, k = pending                          # k: weight of the core holding on an adjustment day, else None
             pending = None
-            for j in [j for j in np.flatnonzero(pos) if j not in want and sellable(j, t)]:
+            for j in [j for j in np.flatnonzero(pos) if j not in want and j != cj and sellable(j, t)]:
                 sell(j, t)
             total = cash + pos.sum()
-            new = [j for j in want if pos[j] == 0]
-            for j in new:
-                p = ctx.px[t, j]
-                if not np.isfinite(p) or (lim and ctx.ret[t, j] >= lim):
-                    continue                                  # no trade that day, or locked limit-up
-                cb = cb0 if slip is None else cb0 - SLIP + slip[t - 1, j]
-                amt = min(total * want[j] * scale, cash / (1 + cb))
-                if amt <= total * 1e-4:
-                    continue
-                pos[j] = amt
-                cash -= amt * (1 + cb)
-                traded_value += amt
-                cost_paid += amt * cb
-                entry[j] = (t, amt * (1 + cb))
+            if k is not None and pos[cj] > (k + CORE_BAND) * total and sellable(cj, t):
+                sell(cj, t, pos[cj] - k * total)
+            for j in [j for j in want if pos[j] == 0]:
+                if buyable(j, t):
+                    buy(j, t, total * want[j] * scale, total)
+            if k is not None and pos[cj] < (k - CORE_BAND if pos[cj] > 0 else k) * total and buyable(cj, t):
+                buy(cj, t, k * total - pos[cj], total)
         elif stop is not None:
             held = np.flatnonzero(pos)
             for j in held[stop[t - 1, held]] if t > first and len(held) else []:
-                if entry[j][0] < t and sellable(j, t):
+                if j != cj and entry[j][0] < t and sellable(j, t):
                     sell(j, t)
         nav[t] = cash + pos.sum()
         inv[t] = pos.sum() / nav[t]
         if t in sig:
             fixed = forced is not None and t in forced
-            held = [j for j in np.flatnonzero(pos) if keep[t, j]] if not fixed else \
-                list(np.flatnonzero(pos)) if forced[t] is None else [j for j in forced[t]]
+            own = [j for j in np.flatnonzero(pos) if j != cj]
+            held = [j for j in own if keep[t, j]] if not fixed else own if forced[t] is None else list(forced[t])
             slots = 0 if fixed else n - len(held)
             cand = np.flatnonzero(can_buy[t] & np.isfinite(score[t]) & (pos == 0))
+            cand = cand[cand != cj]
             cand = cand[np.argsort(-score[t, cand], kind="stable")]
             pick = []
             cap = int(np.ceil(ind_cap * n)) if ind_cap else None
@@ -229,22 +263,21 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
                 w = w / w.sum() if w.sum() > 0 else np.full(len(sel), 1 / len(sel))
                 want = dict(zip(sel, w))
             else:
-                want = {j: 1.0 / n for j in sel}
-            pending = (want, 1.0 if exposure is None else float(exposure[t]))
+                want = {j: (1.0 - (cw[t] if core else 0.0)) / n for j in sel}
+            pending = (want, 1.0 if exposure is None else float(exposure[t]), float(cw[t]) if t in cdays and not (fixed and forced[t] is None) else None)
             holds[t] = list(map(int, sel))
             counts.append(len(sel))
     for j, e in entry.items():
         trades.append((e[0], -1, int(j), pos[j] / e[1] - 1))
-    days = max(1, np.isfinite(nav).sum())
-    yrs = days / TRADING_DAYS
+    yrs = years(ctx.cal, min(first, T - 1), T - 1)
     avg = np.nanmean(nav) if np.isfinite(nav).any() else 1.0
     return Sim(nav, first, inv, traded_value / 2 / avg / yrs, cost_paid / avg / yrs, trades, holds,
-               float(np.mean(counts)) if counts else 0.0)
+               float(np.mean(counts)) if counts else 0.0, pos / nav[-1] if np.isfinite(nav[-1]) else pos)
 
 
 # ---------------------------------------------------------------- performance
-def _ann(x0: float, x1: float, days: int) -> float:
-    return (x1 / x0) ** (TRADING_DAYS / max(days, 1)) - 1 if x0 > 0 and x1 > 0 else -1.0
+def _ann(x0: float, x1: float, yrs: float) -> float:
+    return (x1 / x0) ** (1 / max(yrs, 1e-9)) - 1 if x0 > 0 and x1 > 0 else -1.0
 
 
 def _mdd(nav: np.ndarray) -> float:
@@ -272,7 +305,8 @@ def perf(ctx: Ctx, nav: np.ndarray, lo: int, hi: int) -> dict | None:
         return None
     lo += int(np.argmax(ok))
     v = nav[lo:hi + 1] / nav[lo]
-    d = hi - lo
+    d, yrs = hi - lo, years(ctx.cal, lo, hi)
+    ppy = d / yrs
     r = np.diff(v) / v[:-1]
     b = np.nan_to_num(ctx.bench[lo + 1:hi + 1])
     has_b = np.isfinite(ctx.bench[lo + 1:hi + 1]).mean() > 0.95
@@ -283,14 +317,21 @@ def perf(ctx: Ctx, nav: np.ndarray, lo: int, hi: int) -> dict | None:
     m = lambda x: x[mon[1:]] / x[mon[:-1]] - 1
     mp, mb, me = m(v), m(bv), m(ev)
     out = {"from": str(ctx.cal[lo].date()), "to": str(ctx.cal[hi].date()), "days": int(d),
-           "ann": _ann(1, v[-1], d), "ann_ew": _ann(1, ev[-1], d), "vol": float(r.std() * np.sqrt(TRADING_DAYS)),
+           "ann": _ann(1, v[-1], yrs), "ann_ew": _ann(1, ev[-1], yrs), "vol": float(r.std() * np.sqrt(ppy)),
            "mdd": _mdd(v), "mdd_ew": _mdd(ev), "months": int(len(mp)),
            "win_ew": float((mp > me).mean()), "t_ew": _tstat(mp - me)}
-    out["sharpe"] = float(r.mean() * TRADING_DAYS / (r.std() * np.sqrt(TRADING_DAYS))) if r.std() > 0 else None
+    out["sharpe"] = float(r.mean() / r.std() * np.sqrt(ppy)) if r.std() > 0 else None
     if has_b:
-        out.update({"ann_b": _ann(1, bv[-1], d), "mdd_b": _mdd(bv), "win_b": float((mp > mb).mean()), "t_b": _tstat(mp - mb),
-                    "sharpe_b": float(b.mean() * TRADING_DAYS / (b.std() * np.sqrt(TRADING_DAYS))) if b.std() > 0 else None})
+        out.update({"ann_b": _ann(1, bv[-1], yrs), "mdd_b": _mdd(bv), "win_b": float((mp > mb).mean()), "t_b": _tstat(mp - mb),
+                    "sharpe_b": float(b.mean() / b.std() * np.sqrt(ppy)) if b.std() > 0 else None, **relative(mp - mb, v / bv)})
     return out
+
+
+def relative(x: np.ndarray, rel: np.ndarray) -> dict:
+    """Risk against the fund, from monthly excess returns x and the ratio of the two values: te = how far the yearly result
+    usually strays from the fund, ir = excess return per unit of that, rdd = the longest fall behind the fund."""
+    te = float(x.std() * np.sqrt(12))
+    return {"te": te, "ir": float(x.mean() * 12 / te) if te > 0 else None, "rdd": _mdd(rel)}
 
 
 def by_year(ctx: Ctx, nav: np.ndarray, start: int) -> list:
@@ -325,26 +366,6 @@ def trade_stats(ctx: Ctx, sim: Sim, lo: int, hi: int) -> dict:
     return {"n": int(len(r)), "win": float((r > 0).mean()), "beat": float((x > 0).mean()), "avg": float(r.mean()),
             "med": float(np.median(r)), "avg_x": float(x.mean()), "avg_win": float(r[r > 0].mean()) if (r > 0).any() else None,
             "avg_loss": float(r[r <= 0].mean()) if (r <= 0).any() else None, "hold": float(np.mean(held))}
-
-
-def random_rank(ctx: Ctx, sim: Sim, sched: np.ndarray, n: int, lo: int, hi: int, k: int = 1000, seed: int = 7) -> float | None:
-    """Share of `k` random portfolios (same adjustment days, same size, same yearly cost) that the strategy beat."""
-    days = [int(s) for s in sched if lo <= s and s + 1 <= hi]
-    if len(days) < 8:
-        return None
-    rng = np.random.default_rng(seed)
-    tot = np.ones(k)
-    for a, b in zip(days, days[1:] + [hi - 1]):
-        pool = np.flatnonzero(ctx.ok[a] & np.isfinite(ctx.px[a + 1]))
-        if len(pool) < n * 2 or b <= a:
-            continue
-        r = ctx.ex[min(b + 1, hi), pool] / ctx.px[a + 1, pool] - 1
-        r = np.nan_to_num(r)
-        pick = rng.integers(0, len(pool), size=(k, n))
-        tot *= 1 + r[pick].mean(axis=1) - sim.cost * (b - a) / TRADING_DAYS
-    v = sim.nav[days[0]:hi + 1]
-    me = v[-1] / v[0]
-    return float((tot < me).mean())
 
 
 # ---------------------------------------------------------------- how much each gate (or state) is worth

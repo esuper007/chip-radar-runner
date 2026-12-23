@@ -21,6 +21,8 @@ for attempt in 1 2 3 4 5 6; do
   mkdir -p "$W/$M" "$W/_logs"
   cp -r "$SRC/$M/." "$W/$M/"
   rm -f "$W/_logs/$M-model.log"
+  # the three-market portfolio is computed on what is about to be published, so it always fits the newest results of all markets
+  case "$M" in tw|us|cn) python -m pipeline.mix "$W" || echo "::warning::three-market portfolio not updated" ;; esac
   for f in "$SRC"/_logs/"$M".log "$SRC"/_logs/"$M"-study.log; do [ -f "$f" ] && cp "$f" "$W/_logs/"; done
   cd "$W"
   date -u +"%Y-%m-%dT%H:%M:%SZ" > updated_at.txt

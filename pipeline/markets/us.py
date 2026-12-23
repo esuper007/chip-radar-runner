@@ -31,6 +31,7 @@ MARKET = "us"
 TZ = -5
 SEC = "https://www.sec.gov"
 TICKER_RE = re.compile(r"^[A-Z]{1,5}$")
+LISTED_RE = re.compile(r"^([A-Z]{1,5}|[A-Z]{1,4}-[AB])$")     # with the class shares that are written with a dash (BRK-B, BF-B)
 
 
 # ---------------------------------------------------------------- universe & shares
@@ -39,7 +40,7 @@ def fetch_universe() -> pd.DataFrame:
     df = pd.DataFrame(j["data"], columns=j["fields"])
     df = df.rename(columns={"ticker": "code", "exchange": "mkt"})
     df = df[df["mkt"].isin(["NYSE", "Nasdaq", "NYSE American", "CBOE"])]
-    df = df[df["code"].astype(str).str.match(TICKER_RE)]
+    df = df[df["code"].astype(str).str.match(LISTED_RE)]
     return df[["code", "cik", "name", "mkt"]].drop_duplicates("code")
 
 
@@ -767,6 +768,42 @@ def nice_name(s) -> str:
     return " ".join(word(w) for w in s.split())
 
 
+# ================================================================ which security stands for a company, and how big it is
+NOTES_ONLY = {312070}             # Barclays Bank PLC: all it has listed are notes that track something else (VXX, DJP)
+REAL_TURNOVER = 0.0007            # a company of which less than this is traded a day does not have the size its share count says
+
+
+def class_codes(df: pd.DataFrame, codes: pd.Index) -> pd.DataFrame:
+    """FINRA and the fails-to-deliver files write Berkshire's class B share BRK/B or BRKB, the SEC list BRK-B."""
+    alias = {c.replace("-", x): c for c in codes if "-" in c for x in ("", "/")}
+    alias = {a: c for a, c in alias.items() if a not in codes}
+    if df is None or df.empty or not alias:
+        return df
+    hit = df["code"].isin(alias)
+    return df.assign(code=df["code"].where(~hit, df["code"].map(alias))) if hit.any() else df
+
+
+def main_security(cik: pd.Series, dollar_vol: pd.Series, holders: pd.Series | None) -> pd.Series:
+    """Company number -> the one listed security that is ranked: the one most institutions hold. Second share classes, notes
+    and preferred shares of the same company would otherwise be ranked as companies of their own."""
+    t = pd.DataFrame({"cik": cik, "n": 0.0 if holders is None else holders.reindex(cik.index).fillna(0.0), "dv": dollar_vol.reindex(cik.index).fillna(0.0)})
+    t = t[t["cik"].notna() & ~t["cik"].isin(NOTES_ONLY)].sort_values(["n", "dv"], ascending=False)
+    return t.rename_axis("code").reset_index().drop_duplicates("cik").set_index("cik")["code"]
+
+
+def company_value(mcap: pd.DataFrame, held: pd.DataFrame | None, value20: pd.DataFrame) -> pd.DataFrame:
+    """What the whole company is worth. The SEC's share count is empty for companies with several share classes (Alphabet,
+    Meta, Visa ...) and counts the ordinary shares of foreign companies, not the ones behind their US listing. Both are
+    replaced by what the 13F managers hold together (`held`), scaled by the usual relation between the two that day."""
+    with np.errstate(all="ignore"):
+        good = mcap.where((mcap > 0) & (value20 / mcap >= REAL_TURNOVER))
+        if held is None:
+            return good
+        held = held.where(held > 0)
+        ratio = (good / held).median(axis=1).ffill().astype("float32")
+    return good.where(good.notna(), held.mul(ratio, axis=0))
+
+
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
     from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide
@@ -788,6 +825,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     codes = pd.Index(sorted((set(price["code"].unique()) & set(u.index)) - funds), name="code")
     # --- share counts restated in today's share basis (Yahoo's prices and volumes already are) ---
     k = later_splits(cal, codes, store.load("splits"))
+    sv, si, ftd = (class_codes(x, codes) for x in (sv, si, ftd))
     si = today_shares(si, "si", k)
     ftd = today_shares(ftd, "fails", k)
     # --- point-in-time: data only counts from the day it was actually public ---
@@ -802,6 +840,13 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     vol = W(price, "volume")
     dollar_vol = W(price, "close") * vol
 
+    # 13F: shares held by all reporting managers and their number, by ticker (CUSIP -> ticker via the fails-to-deliver files)
+    q = None
+    if not f13.empty and not ftd.empty:
+        q = f13.assign(code=f13["cusip"].map(cusip_codes(ftd, codes))).dropna(subset=["code"])
+        q = q.groupby(["date", "code"]).agg(inst_shares=("inst_shares", "sum"), n_mgr=("n_mgr", "sum")).reset_index()
+    one = main_security(u["cik"].reindex(codes), dollar_vol.mean(), None if q is None else q.groupby("code")["n_mgr"].mean())
+
     # shares outstanding: what each company's own filings said at the time (SEC cover pages, CIK -> ticker);
     # quarters without a filing on record fall back to the nearest known figure
     shares = pd.DataFrame(index=cal, columns=codes, dtype="float32")
@@ -811,9 +856,6 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         shares = pd.DataFrame(sh_map.reindex(codes).values[None, :].repeat(len(cal), 0), index=cal,
                               columns=codes).astype("float32")
     if not shr_hist.empty:
-        # a company can have several tickers (notes, preferred, warrants): its share count belongs to the one that trades most
-        main = dollar_vol.fillna(0).mean().rename("dv").to_frame().join(u["cik"]).dropna(subset=["cik"]).sort_values("dv", ascending=False)
-        one = main.reset_index().drop_duplicates("cik").set_index("cik")["code"]
         h = shr_hist.assign(code=shr_hist["cik"].map(one)).dropna(subset=["code"])
         h = today_shares(h, "shares", k)
         h["date"] = pd.to_datetime(h["date"]) + pd.Timedelta(days=SHARES_LAG)
@@ -844,13 +886,13 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         net = (bv - sv_).sum(axis=1)
         f["insider_net_buy_90"] = (rsum(bv, 63, 0) - rsum(sv_, 63, 0)) / mcap.where(mcap > 0) * 1e4
         f["insider_buyers_90"] = rsum(since_start(W(ins, "ins_buyers").fillna(0), ins), 63, 0)
-    # 13F institutional ownership (quarterly, CUSIP -> ticker via FTD map)
-    if not f13.empty and not ftd.empty:
-        q = f13.assign(code=f13["cusip"].map(cusip_codes(ftd, codes))).dropna(subset=["code"])
-        q = q.groupby(["date", "code"]).agg(inst_shares=("inst_shares", "sum"), n_mgr=("n_mgr", "sum")).reset_index()
+    # 13F institutional ownership (quarterly)
+    held = None
+    if q is not None:
         q = today_shares(q.sort_values("date"), "inst_shares", k)
         lag = 70  # 13F appears ~45 days after quarter end; ffill a full quarter
-        f["inst_own_pct"] = W(q, "inst_shares", lag).shift(32) / sh * 100
+        held = W(q, "inst_shares", lag).shift(32)
+        f["inst_own_pct"] = held / sh * 100
     if not f13.empty and not ftd.empty and "w_act" in f13:
         f.update(f13_factors(f13, ftd, cal, codes))
     f.update(price_context(px, vol, shares))
@@ -880,7 +922,11 @@ def build_factors(store: Store, since: str = "2014-01-01"):
 
     fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.raw = trading_context(px, vol, W(price, "close"))
-    fs_.raw["mcap"] = (W(price, "close") * sh).astype("float32")
+    size = company_value(W(price, "close") * sh, None if held is None else W(price, "close") * held, fs_.raw["value20"])
+    size.loc[:, ~np.isin(codes, one.values)] = np.nan
+    fs_.raw["mcap"] = size.astype("float32")
+    log.info("company sizes: %d known, %d of them from what funds hold", int(fs_.raw["mcap"].iloc[-1].notna().sum()),
+             int((fs_.raw["mcap"].iloc[-1].notna() & ~(sh.iloc[-1] > 0)).sum()))
     return fs_
 
 

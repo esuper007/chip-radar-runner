@@ -9,16 +9,18 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 import sync  # noqa: E402
 
 
-def make(out, asof="2026-12-23", total=30, today=False, sell="keep", nxt="2027-01-11"):
-    rule = {"keep": 15, "exit": 60, "pass": 50}
+def make(out, asof="2026-12-23", total=30, today=False, sell="keep", nxt="2027-01-11", core=None):
+    rule = {"keep": 15, "exit": 60, "pass": 50, "core": {"c": "8", "n": "丁"} if core else None}
     book = {"held": [{"c": "1", "n": "甲", "s": sell}], "buys": [{"c": "2", "n": "乙"}] if sell == "sell" else [], "next": nxt, "today": today}
+    if core:
+        book["core"] = {"c": "8", "n": "丁", "w": 0.55, "k": 0.6, "do": core}
     for m in sync.MARKETS:
         d = out / "data" / m
         d.mkdir(parents=True, exist_ok=True)
         s = {"asof": asof, "alerts": {"data": []}}
         if m == "tw":
-            s |= {"rule": rule, "gates": {"big": {"name": "大錢在買"}}, "v": {"rev": {"gates": ["big"], "book": {"M": book, "Q": book}}}}
-            (d / "screen.js").write_text(json.dumps({"rows": [{"c": "9", "n": "丙", "k": {"rev": [total]}, "g": {"big": 20}}]}))
+            s |= {"rule": rule, "gates": {"big": {"name": "大錢在買"}}, "v": {"rev": {"gates": ["big"], "book": {"M20": book, "Q20": book}}}}
+            (d / "screen.js").write_text(json.dumps({"rows": [{"c": c, "n": n, "k": {"rev": [total]}, "g": {"big": 20}} for c, n in (("9", "丙"), ("8", "丁"))]}))
         (d / "summary.js").write_text(json.dumps(s))
 
 
@@ -26,7 +28,7 @@ def make(out, asof="2026-12-23", total=30, today=False, sell="keep", nxt="2027-0
 def run(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sync, "expected", lambda m: sync.dt.date(2026, 12, 23))
     watch = tmp_path / "w.json"
-    watch.write_text(json.dumps({"data": {"items": [{"m": "tw", "c": "9"}]}}))
+    watch.write_text(json.dumps({"data": {"items": [{"m": "tw", "c": "9"}, {"m": "tw", "c": "8"}]}}))
 
     def go(state="-", **kw):
         make(tmp_path, **kw)
@@ -61,6 +63,12 @@ def test_trades_and_the_coming_adjustment_day(run):
     assert "2027-01-11 是調整日" in text
     text, _ = run(st, total=90, asof="2027-01-09")
     assert text.strip() == "沒有新提醒"
+
+
+def test_the_stock_at_index_weight(run):
+    text, _ = run(core="buy", today=True, total=30)
+    assert "丁 8 目前 55%，指數約 60%：換股剩下的錢拿來補買" in text
+    assert "你的股票 丙 9" in text and "你的股票 丁 8" not in text                # its own total does not matter
 
 
 def test_when_a_market_needs_a_new_run(monkeypatch):
