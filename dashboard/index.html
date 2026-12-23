@@ -336,7 +336,7 @@ function renderNow(){
   const s = sum(), v = V(), el = $("nowBody");
   if (!v){ el.innerHTML = `<p class="say">${esc(mName(S.m))}只列籌碼數據，不給買賣結論</p><p class="txt" style="margin-top:8px">這個市場免費的籌碼資料歷史太短，或驗證沒有通過，所以沒有可以照著做的規則。你可以查單檔股票，或在籌碼排行裡排序比較。</p>`; return; }
   const b = v.book[S.freq], p = v.perf[S.freq], R = s.rule, sell = b.held.filter(h => h.s === "sell"), next = b.held.filter(h => h.s === "next"), f = p.full || {}, bn = R.bench.name;
-  const lr = b.live, w = s.study?.walk, move = sell.length || b.buys.length;
+  const lr = b.live, w = s.study?.walk, move = sell.length || b.buys.length, few = s.study?.v?.[verKey()]?.size?.["10"]?.[S.freq]?.full;
   const seg = (id, items, on) => `<span class="seg" id="${id}">${items.map(([k, t]) => `<button data-k="${k}" aria-pressed="${k === on}">${esc(t)}</button>`).join("")}</span>`;
   const mine = WL.items.filter(x => x.m === S.m).map(x => rowOf(x.c)).filter(r => r && kOf(r) != null), out = mine.filter(r => kOf(r) < 100 - R.exit), wait = mine.filter(r => kOf(r) >= 100 - R.exit && kOf(r) < 100 - R.keep);
   const line = (t, x) => `<div><b>${t}</b><span class="t">${x}</span></div>`;
@@ -344,7 +344,7 @@ function renderNow(){
   <div class="today"><div><p class="say">${move ? `下一個交易日收盤：賣 ${sell.length} 檔、買 ${b.buys.length} 檔` : b.today ? "今天是調整日，持股不用換" : "今天不用動"}</p>
     <div class="orders">${sell.length ? line("要賣", sell.map(tick).join("")) : ""}${b.buys.length ? line("要買", b.buys.map(tick).join("")) : ""}
       ${line("照規則持有的人", `模型持有 ${b.held.length} 檔，下次調整日 ${day(b.next)}${next.length && !b.today ? `，目前有 ${next.length} 檔到時會賣：${next.map(tick).join("")}` : ""}`)}
-      ${line("今天才要開始", `從買進名單第一名往下買，每檔放 ${num(100 / R.n, 0)}% 資金，買滿 ${R.n} 檔`)}
+      ${line("今天才要開始", `從買進名單第一名往下買，每檔放 ${num(100 / R.n, 0)}% 資金，買滿 ${R.n} 檔${few?.ann != null ? `。資金不夠就買前 10 檔、每檔 10%，回測年化 ${pc(few.ann)}、最大回檔 ${pc(few.mdd)}` : ""}`)}
       ${out.length ? line("我的股票該換掉", out.map(tick).join("")) : ""}${wait.length ? line("我的股票調整日賣", wait.map(tick).join("")) : ""}</div></div>
   <div class="kpi"><div><span>扣成本年化報酬</span><strong>${pc(f.ann)}</strong><span>${esc(bn)} ${pc(f.ann_b)}</span></div>
     <div><span>最大回檔</span><strong>${pc(f.mdd)}</strong><span>${esc(bn)} ${pc(f.mdd_b)}</span></div>
