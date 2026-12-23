@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import datetime as dt
 import glob
+import json
 import os
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -20,8 +23,32 @@ ROOT = Path(os.environ.get("CHIP_DATA_DIR", "data"))
 IN_CI = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
+def _run(args) -> subprocess.CompletedProcess:
+    return subprocess.run(["gh", *args], capture_output=True, text=True)
+
+
 def _gh(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", *args], capture_output=True, text=True, check=check)
+    """gh with patience. GitHub allows 5,000 requests an hour and every file is one, so several markets in the same
+    hour can use them up: wait for the next hour instead of failing. Short outages are retried as well."""
+    for i in range(6):
+        r = _run(args)
+        err = (r.stderr or "").strip()
+        low = err.lower()
+        if r.returncode == 0:
+            return r
+        if "rate limit" in low:
+            q = _run(["api", "rate_limit", "--jq", ".resources.core.reset"])
+            pause = int(q.stdout) - time.time() + 10 if q.returncode == 0 and q.stdout.strip().isdigit() else 600
+            pause = min(3700, max(60, pause))
+        elif any(w in low for w in ("http 5", "timeout", "timed out", "connection", "eof", "tls")):
+            pause = 15 * (i + 1)
+        else:
+            break
+        log.warning("gh %s %s must wait %d s: %s", *args[:2], pause, err[:160])
+        time.sleep(pause)
+    if check:
+        raise RuntimeError(f"gh {' '.join(args[:3])}: {err[:300]}")
+    return r
 
 
 class Store:
@@ -35,48 +62,69 @@ class Store:
         self.replaced: set[Path] = set()                     # files rewritten wholesale (e.g. price rescale)
         self._cache: dict[str, pd.DataFrame] = {}
         self.only: set | None = None                         # research: load just these codes (saves memory)
+        self.seen: dict[str, str] = {}                       # version of every file as this job downloaded it
 
     # ---------- sync with GitHub Release ----------
+    def _assets(self) -> dict[str, str] | None:
+        """File name -> version in the release; None when there is no release yet. Any other problem raises:
+        taking an error for an empty store would end in history being overwritten."""
+        r = _gh("release", "view", self.tag, "--json", "assets", check=False)
+        if r.returncode:
+            if "not found" in (r.stderr or "").lower():
+                return None
+            raise RuntimeError(f"cannot read {self.tag}: {(r.stderr or '').strip()[:300]}")
+        return {x["name"]: f'{x["size"]} {x["updatedAt"]}' for x in json.loads(r.stdout)["assets"]}
+
+    def _ensure(self) -> dict[str, str]:
+        have = self._assets()
+        if have is None:
+            _gh("release", "create", self.tag, "--title", f"Data store: {self.market}",
+                "--notes", "Auto-managed history store. Do not edit by hand.", "--latest=false")
+        return have or {}
+
     def pull(self) -> None:
+        """Download what changed since the previous step of the same job."""
         if not IN_CI:
             return
-        r = _gh("release", "view", self.tag, check=False)
-        if r.returncode != 0:
+        have = self._assets()
+        if have is None:
             log.info("release %s not found yet; starting empty", self.tag)
             return
-        _gh("release", "download", self.tag, "-D", str(self.dir), "--clobber", "-p", "*.parquet")
-        log.info("pulled %d files for %s", len(list(self.dir.glob("*.parquet"))), self.market)
+        note = self.dir / ".seen"
+        old = json.loads(note.read_text()) if note.exists() else {}
+        want = [n for n, v in have.items() if n.endswith(".parquet") and (old.get(n) != v or not (self.dir / n).exists())]
+        for i in range(0, len(want), 40):
+            _gh("release", "download", self.tag, "-D", str(self.dir), "--clobber", *[x for n in want[i:i + 40] for x in ("-p", n)])
+        lost = [n for n in want if not (self.dir / n).exists()]
+        if lost:
+            raise RuntimeError(f"{len(lost)} files of {self.tag} did not arrive")
+        self.seen = {n: v for n, v in have.items() if n.endswith(".parquet")}
+        note.write_text(json.dumps(self.seen))
+        log.info("pulled %d of %d files for %s", len(want), len(self.seen), self.market)
 
     def push(self) -> None:
         if not IN_CI or not self.dirty:
             return
-        if _gh("release", "view", self.tag, check=False).returncode != 0:
-            _gh("release", "create", self.tag, "--title", f"Data store: {self.market}",
-                "--notes", "Auto-managed history store. Do not edit by hand.", "--latest=false")
+        have = self._ensure()
         # Another job (daily vs backfill) may have uploaded newer rows meanwhile. Start from the
         # remote copy and lay only the rows THIS job wrote on top, so stale rows pulled at the
         # start of a long job never overwrite fresher ones.
-        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             for p in sorted(self.dirty):
-                if p in self.replaced:
-                    continue
-                r = _gh("release", "download", self.tag, "-p", p.name, "-D", tmp, "--clobber", check=False)
-                remote = Path(tmp) / p.name
                 mine = self.new_rows.get(p)
-                if r.returncode == 0 and remote.exists() and mine:
-                    try:
-                        both = pd.concat([pd.read_parquet(remote), *mine], ignore_index=True)
-                        keys = [k for k in ("date", "code", "cik", "cusip") if k in both.columns][:2] + \
-                            (["list"] if "list" in both.columns else [])
-                        both = both.drop_duplicates(keys, keep="last").sort_values(keys)
-                        both.to_parquet(p, index=False, compression="zstd")
-                    except Exception as e:
-                        log.warning("merge with remote %s failed: %s", p.name, e)
+                if p in self.replaced or p.name not in have or have[p.name] == self.seen.get(p.name) or not mine:
+                    continue
+                _gh("release", "download", self.tag, "-p", p.name, "-D", tmp, "--clobber")     # raises rather than overwrite unseen rows
+                both = pd.concat([pd.read_parquet(Path(tmp) / p.name), *mine], ignore_index=True)
+                keys = [k for k in ("date", "code", "cik", "cusip") if k in both.columns][:2] + \
+                    (["list"] if "list" in both.columns else [])
+                both.drop_duplicates(keys, keep="last").sort_values(keys).to_parquet(p, index=False, compression="zstd")
         files = [str(p) for p in sorted(self.dirty)]
         for i in range(0, len(files), 20):
             self._upload(files[i:i + 20])
         log.info("pushed %d files to %s", len(files), self.tag)
+        for p in self.dirty:
+            self.seen.pop(p.name, None)          # our own upload is a new version: compare again next time
         self.dirty.clear()
         self.new_rows.clear()
         self.replaced.clear()
@@ -85,7 +133,6 @@ class Store:
     def _upload(self, files: list[str]) -> None:
         """Upload with retries: a backfill running at the same time may be replacing the same asset
         (gh deletes and re-creates it), which makes a single attempt fail now and then."""
-        import time
         for attempt in range(5):
             r = _gh("release", "upload", self.tag, *files, "--clobber", check=False)
             if r.returncode == 0:
@@ -109,11 +156,14 @@ class Store:
         df["date"] = pd.to_datetime(df["date"])
         for year, part in df.groupby(df["date"].dt.year):
             p = self._path(dataset, int(year))
-            self.new_rows.setdefault(p, []).append(part.copy())
+            new, old = part, None
             if p.exists():
                 old = pd.read_parquet(p)
                 part = pd.concat([old, part], ignore_index=True)
-            part = part.drop_duplicates(list(keys), keep="last").sort_values(list(keys))
+            part = part.drop_duplicates(list(keys), keep="last").sort_values(list(keys)).reset_index(drop=True)
+            if old is not None and part.equals(old):
+                continue                                     # nothing new: no upload
+            self.new_rows.setdefault(p, []).append(new.copy())
             part.to_parquet(p, index=False, compression="zstd")
             self.dirty.add(p)
         self._cache.pop(dataset, None)
@@ -153,17 +203,13 @@ class Store:
 
     def save_meta(self, name: str, obj) -> None:
         """Small JSON state kept next to the data (e.g. optimized parameters); uploaded right away."""
-        import json
         p = self.dir / f"{name}.json"
         p.write_text(json.dumps(obj, ensure_ascii=False, default=str, indent=1))
         if IN_CI:
-            if _gh("release", "view", self.tag, check=False).returncode != 0:
-                _gh("release", "create", self.tag, "--title", f"Data store: {self.market}",
-                    "--notes", "Auto-managed history store. Do not edit by hand.", "--latest=false")
+            self._ensure()
             self._upload([str(p)])
 
     def load_meta(self, name: str):
-        import json
         p = self.dir / f"{name}.json"
         if IN_CI and not p.exists():
             _gh("release", "download", self.tag, "-D", str(self.dir), "--clobber", "-p", p.name, check=False)
