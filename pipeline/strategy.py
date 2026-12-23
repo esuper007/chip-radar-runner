@@ -133,13 +133,14 @@ class Sim:
 def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray, score: np.ndarray, n: int,
              start: int = 0, costs: tuple | None = None, ind_cap: float | None = None,
              stop: np.ndarray | None = None, value_weight: np.ndarray | None = None,
-             exposure: np.ndarray | None = None, slip: np.ndarray | None = None) -> Sim:
+             exposure: np.ndarray | None = None, slip: np.ndarray | None = None, forced: dict | None = None) -> Sim:
     """Equal slots of 1/n. On each signal day: sell what fails `keep`, then fill empty slots with the best `score`
     among `can_buy`. Orders execute at the close of the next session; what cannot trade that day (halted, locked at the
     daily limit) is not executed. A kept position is left alone (no trimming),
     a slot without a qualified stock stays in cash. `stop[t, j]` sells a holding at the next close between
     adjustments. `value_weight` (T x N) weighs by size instead of equal slots. `slip` (T x N) replaces the flat
-    slippage with a bigger one for thinly traded stocks."""
+    slippage with a bigger one for thinly traded stocks. `forced` {signal day: columns to hold, None = change nothing}
+    replaces the decision of days whose orders were already published: later corrections of old data must not change them."""
     T, N = ctx.px.shape
     cb0, cs0 = costs or COSTS[ctx.market]
     pos = np.zeros(N)
@@ -203,8 +204,10 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
         nav[t] = cash + pos.sum()
         inv[t] = pos.sum() / nav[t]
         if t in sig:
-            held = [j for j in np.flatnonzero(pos) if keep[t, j]]
-            slots = n - len(held)
+            fixed = forced is not None and t in forced
+            held = [j for j in np.flatnonzero(pos) if keep[t, j]] if not fixed else \
+                list(np.flatnonzero(pos)) if forced[t] is None else [j for j in forced[t]]
+            slots = 0 if fixed else n - len(held)
             cand = np.flatnonzero(can_buy[t] & np.isfinite(score[t]) & (pos == 0))
             cand = cand[np.argsort(-score[t, cand], kind="stable")]
             pick = []

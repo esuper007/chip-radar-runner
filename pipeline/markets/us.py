@@ -360,6 +360,8 @@ def _13f_link(year: int, quarter: int) -> str | None:
 
 # a "concentrated" manager runs a real stock-picking portfolio: 5-100 stocks and at least US$100m of them
 ACT_MIN, ACT_MAX, ACT_VALUE = 5, 100, 100e6
+# reports are due 45 days after the quarter end (up to 48 when weekends and a holiday follow); used from this day on
+F13_DAYS = 48
 
 
 def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
@@ -377,9 +379,9 @@ def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
                       usecols=lambda c: c.upper() in ("ACCESSION_NUMBER", "PERIODOFREPORT", "CIK", "FILING_DATE", "SUBMISSIONTYPE"))
     sub.columns = [c.upper() for c in sub.columns]
     sub = sub[pd.to_datetime(sub["PERIODOFREPORT"], format="%d-%b-%Y", errors="coerce") == qend]
-    if "FILING_DATE" in sub:                          # what was not filed within 60 days is not public in time
+    if "FILING_DATE" in sub:                          # what was filed later was not public when the data is first used
         fd = pd.to_datetime(sub["FILING_DATE"], format="%d-%b-%Y", errors="coerce")
-        sub = sub[fd.isna() | (fd <= qend + pd.Timedelta(days=60))]
+        sub = sub[fd.isna() | (fd <= qend + pd.Timedelta(days=F13_DAYS))]
     if {"CIK", "SUBMISSIONTYPE"} <= set(sub.columns):  # one report per manager: the original filing
         sub = sub[sub["SUBMISSIONTYPE"].str.upper().str.startswith("13F-HR")]
         sub = sub.assign(am=sub["SUBMISSIONTYPE"].str.contains("/A")).sort_values(["CIK", "am"]).drop_duplicates("CIK")
@@ -391,7 +393,13 @@ def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
     it["CUSIP"] = it["CUSIP"].str.upper().str.zfill(9)
     it["SSHPRNAMT"] = pd.to_numeric(it["SSHPRNAMT"], errors="coerce")
     it["VALUE"] = pd.to_numeric(it["VALUE"], errors="coerce") * (1 if qend >= pd.Timestamp(2022, 12, 31) else 1000)
-    pos = it.groupby(["ACCESSION_NUMBER", "CUSIP"], as_index=False)[["SSHPRNAMT", "VALUE"]].sum()
+    g = _13f_table(it.groupby(["ACCESSION_NUMBER", "CUSIP"], as_index=False)[["SSHPRNAMT", "VALUE"]].sum(), qend)
+    log.info("13F %dQ%d: %d managers (%d concentrated), %d securities", year, quarter, g["n_all"].iloc[0], g["n_act_all"].iloc[0], len(g))
+    return g
+
+
+def _13f_table(pos: pd.DataFrame, qend: pd.Timestamp) -> pd.DataFrame:
+    """One row per manager and CUSIP -> what all of them, and the concentrated ones, do with every CUSIP."""
     g = pos.groupby("CUSIP").agg(inst_shares=("SSHPRNAMT", "sum"), n_mgr=("ACCESSION_NUMBER", "nunique"))
     m = pos.groupby("ACCESSION_NUMBER")["VALUE"].agg(["size", "sum"])
     act = m[m["size"].between(ACT_MIN, ACT_MAX) & (m["sum"] >= ACT_VALUE)]
@@ -401,8 +409,76 @@ def fetch_13f(year: int, quarter: int) -> pd.DataFrame:
     a = p.groupby("CUSIP").agg(n_act=("w", "size"), n_top=("top", "sum"), w_act=("w", "sum"))
     g = g.join(a).fillna({"n_act": 0, "n_top": 0, "w_act": 0}).reset_index()
     g["n_all"], g["n_act_all"], g["date"] = len(m), len(act), qend
-    log.info("13F %dQ%d: %d managers (%d concentrated), %d securities", year, quarter, len(m), len(act), len(g))
     return g.rename(columns={"CUSIP": "cusip"})
+
+
+_ROW = re.compile(r"<(?:\w+:)?infoTable\b[^>]*>(.*?)</(?:\w+:)?infoTable>", re.S | re.I)
+_CELL = {k: re.compile(rf"<(?:\w+:)?{k}\b[^>]*>\s*([^<]*?)\s*</", re.I) for k in ("cusip", "value", "sshPrnamt", "sshPrnamtType", "putCall")}
+
+
+def parse_13f(text: str) -> tuple[str, dict]:
+    """One complete 13F submission -> (report date YYYYMMDD, {cusip: [shares, value]}); options and bonds are left out."""
+    m = re.search(r"CONFORMED PERIOD OF REPORT:\s*(\d{8})", text)
+    out: dict[str, list] = {}
+    for r in _ROW.finditer(text):
+        c = {k: (x.group(1) if (x := p.search(r.group(1))) else "") for k, p in _CELL.items()}
+        if c["sshPrnamtType"].upper() != "SH" or c["putCall"] or not c["cusip"]:
+            continue
+        a = out.setdefault(c["cusip"].upper().zfill(9), [0.0, 0.0])
+        a[0] += num(c["sshPrnamt"]) or 0.0
+        a[1] += num(c["value"]) or 0.0
+    return (m.group(1) if m else ""), out
+
+
+def fetch_13f_filings(year: int, quarter: int, until: dt.date, workers: int = 8) -> pd.DataFrame:
+    """The table of `fetch_13f` from the filings themselves. SEC packs its data set only weeks after the deadline, too
+    late for the adjustment day; until then every manager's report is read one by one (about 9,000 files, half an hour)."""
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+
+    from ..common import SEC_UA
+    qend = pd.Timestamp(year, 3 * quarter, 1) + pd.offsets.MonthEnd(0)
+    ny, nq = (year, quarter + 1) if quarter < 4 else (year + 1, 1)
+    idx = http_get(f"{SEC}/Archives/edgar/full-index/{ny}/QTR{nq}/master.idx", timeout=300).text
+    f = pd.DataFrame([x.split("|") for x in idx.splitlines() if "|13F-HR" in x], columns=["cik", "name", "type", "filed", "file"])
+    f = f[pd.to_datetime(f["filed"]) <= min(pd.Timestamp(until), qend + pd.Timedelta(days=F13_DAYS))]
+    f = f.assign(am=f["type"].str.contains("/A")).sort_values(["cik", "am", "filed"])
+    lock, slot, local = threading.Lock(), [time.time()], threading.local()
+
+    def read(path):
+        """SEC allows ten requests a second: the threads share one clock."""
+        s = getattr(local, "s", None) or requests.Session()
+        local.s = s
+        for k in range(4):
+            with lock:
+                slot[0] = max(slot[0] + 0.13, time.time())
+                pause = slot[0] - time.time()
+            time.sleep(max(0.0, pause))
+            try:
+                r = s.get(f"{SEC}/Archives/{path}", headers={"User-Agent": SEC_UA}, timeout=180)
+                if r.status_code == 200:
+                    return parse_13f(r.text)
+                time.sleep(30 * (k + 1) if r.status_code in (403, 429) else 2)
+            except requests.RequestException:
+                time.sleep(3 * (k + 1))
+        return None
+    with ThreadPoolExecutor(workers) as ex:
+        got = list(ex.map(read, f["file"]))
+    failed = sum(x is None for x in got)
+    want, seen, parts = qend.strftime("%Y%m%d"), set(), []
+    for cik, x in zip(f["cik"], got):                  # originals come first, an amendment counts only without one
+        if x is None or x[0] != want or cik in seen or not x[1]:
+            continue
+        seen.add(cik)
+        parts.append(pd.DataFrame({"ACCESSION_NUMBER": len(seen), "CUSIP": list(x[1]), "SSHPRNAMT": [v[0] for v in x[1].values()],
+                                   "VALUE": [v[1] for v in x[1].values()]}))
+    log.info("13F %dQ%d from the filings: %d files, %d not readable, %d managers", year, quarter, len(f), failed, len(seen))
+    if not parts or failed > 0.02 * len(f):
+        raise RuntimeError("13F filings incomplete, trying again with the next run")
+    return _13f_table(pd.concat(parts, ignore_index=True), qend)
 
 
 def cusip_codes(ftd: pd.DataFrame, codes: pd.Index) -> pd.Series:
@@ -414,7 +490,8 @@ def cusip_codes(ftd: pd.DataFrame, codes: pd.Index) -> pd.Series:
 
 
 def f13_factors(f13: pd.DataFrame, ftd: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> dict:
-    """What the institutions did in the last reported quarter, usable from 47 days after the quarter end.
+    """What the institutions did in the last reported quarter, usable from 48 days after the quarter end (a quarter that
+    our own system received later, column `seen`: from that day).
       f13_breadth_chg  share of all managers that hold the stock, change in percentage points
       f13_act_chg      the same among concentrated managers (5-100 stocks, US$100m or more)
       f13_top_chg      share of concentrated managers with the stock among their ten biggest positions, change
@@ -431,7 +508,11 @@ def f13_factors(f13: pd.DataFrame, ftd: pd.DataFrame, cal: pd.DatetimeIndex, cod
     act, top, w, br = P("n_act").div(n_act, axis=0), P("n_top").div(n_act, axis=0), P("w_act").div(n_act, axis=0), P("n_mgr")
     x = {"f13_breadth_chg": (br - br.shift(1)).div(n_all.shift(1), axis=0) * 100, "f13_act_chg": (act - act.shift(1)) * 100,
          "f13_top_chg": (top - top.shift(1)) * 100, "f13_w_chg": (w - w.shift(1)) * 1e4, "f13_act_share": act * 100}
-    pos = cal.searchsorted(pd.DatetimeIndex(qs) + pd.Timedelta(days=47))
+    use = pd.DatetimeIndex(qs) + pd.Timedelta(days=F13_DAYS)
+    if "seen" in f13:
+        late = pd.to_datetime(f13.groupby(pd.to_datetime(f13["date"]))["seen"].max()).reindex(qs)
+        use = pd.DatetimeIndex([max(a, b) if pd.notna(b) else a for a, b in zip(use, late)])
+    pos = cal.searchsorted(use)
     out = {}
     for name, d in x.items():
         a = np.full((len(cal), len(codes)), np.nan, "float32")
@@ -566,9 +647,13 @@ def _periodic_13f(store: Store, d: dt.date, lookback_days: int) -> None:
     for k in range(1, 3):
         qd = pd.Timestamp(d) - pd.DateOffset(months=3 * k)
         qend = (qd + pd.offsets.QuarterEnd(0)).date()
-        if qend not in have13:
+        if qend not in have13 and d >= qend + dt.timedelta(days=F13_DAYS):
+            y, q = qend.year, (qend.month - 1) // 3 + 1
             try:
-                store.append("f13", fetch_13f(qend.year, (qend.month - 1) // 3 + 1), keys=("date", "cusip"))
+                df = fetch_13f(y, q)
+                if df.empty:
+                    df = fetch_13f_filings(y, q, d)
+                store.append("f13", df.assign(seen=pd.Timestamp(d)), keys=("date", "cusip"))
             except Exception as e:
                 log.warning("13F %s: %s", qend, e)
 

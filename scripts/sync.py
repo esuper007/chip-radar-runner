@@ -34,10 +34,14 @@ def gh(*a, check=True) -> str:
     return r.stdout
 
 
+def utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+
+
 def expected(m: str) -> dt.date:
     """Latest weekday whose data should be out. Exchange holidays are not known here: the job then simply finds nothing new."""
     off, hour = READY[m]
-    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) + dt.timedelta(hours=off)
+    now = utcnow() + dt.timedelta(hours=off)
     d = now.date() if now.hour + now.minute / 60 >= hour else now.date() - dt.timedelta(days=1)
     while d.weekday() > 4:
         d -= dt.timedelta(days=1)
@@ -66,17 +70,24 @@ def ready_at(m: str, d: dt.date) -> str:
     return (dt.datetime(d.year, d.month, d.day) + dt.timedelta(hours=hour - off)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def stale(m: str, have: str, mine: list[dict]) -> bool:
+    """Is a new run worth it? Not when the day is there, nor when a run after the data was due found nothing newer
+    less than six hours ago: a holiday, or a source that is late."""
+    day = expected(m)
+    if have >= str(day):
+        return False
+    since = max(ready_at(m, day), (utcnow() - dt.timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return not any(x["ok"] and x["at"] >= since for x in mine)
+
+
 def refresh(force: bool) -> None:
     d = fetch_dist()
     have = {m: asof(d, m) for m in MARKETS}
     log = runs()
     old = []
     for m in MARKETS:
-        if not force and have[m] >= str(expected(m)):
-            continue
         mine = [x for x in log if x["m"] == m]
-        # a holiday: a run after the data was due already finished and found nothing newer
-        if not force and any(x["ok"] and x["at"] >= ready_at(m, expected(m)) for x in mine):
+        if not force and not stale(m, have[m], mine):
             continue
         if not any(x["status"] != "completed" for x in mine):
             gh("api", "-X", "POST", f"repos/{RUNNER}/actions/workflows/market-daily.yml/dispatches", "-f", "ref=main", "-f", f"inputs[market]={m}")
@@ -102,7 +113,7 @@ def wait(minutes: float) -> None:
             sys.exit(4)
         time.sleep(20)
     d = fetch_dist()
-    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    since = (utcnow() - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
     print("更新後資料日", {m: asof(d, m) for m in MARKETS}, "近兩小時失敗的工作", [x["m"] for x in r if x["at"] >= since and not x["ok"]] or "無")
 
 

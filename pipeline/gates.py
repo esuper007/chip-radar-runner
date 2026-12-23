@@ -19,6 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from . import live
 from . import strategy as S
 from .common import log
 
@@ -203,18 +204,20 @@ def keep_mask(ctx: S.Ctx, r: np.ndarray, sched: np.ndarray, keep: float = KEEP, 
     return k
 
 
-def run(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, freq: str, n: int = N, slip=None, keep: float = KEEP, exit_: float | None = EXIT):
-    """Simulate the rule on three calendars. Every day is looked at; empty places are filled from the list."""
+def run(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, freq: str, n: int = N, slip=None, keep: float = KEEP, exit_: float | None = EXIT, forced: dict | None = None):
+    """Simulate the rule on three calendars. Every day is looked at; empty places are filled from the list.
+    `forced`: the published orders of the model portfolio, which is one of the three (see `live`)."""
     r = S.pct_rank(tot, ctx.ok)
     sims = []
-    for f, a, p in phases(ctx.market, freq):
+    model = 0 if freq == "M" else Q_PHASE[ctx.market]
+    for i, (f, a, p) in enumerate(phases(ctx.market, freq)):
         sched = S.schedule(ctx.cal, f, a, p)
         first = sched[sched >= START]
         if not len(first):
             continue
         days = np.arange(first[0], len(ctx.cal)) if exit_ is not None else first
         sims.append(S.simulate(ctx, days, buy & np.isfinite(tot), keep_mask(ctx, r, sched, keep, exit_), tot, n, start=int(first[0]),
-                               ind_cap=IND_CAP, slip=slip))
+                               ind_cap=IND_CAP, slip=slip, forced=forced if i == model else None))
     s0 = max(x.start for x in sims)
     nav = np.nanmean([x.nav / x.nav[s0] for x in sims], axis=0)
     return sims, nav, s0
@@ -341,8 +344,9 @@ def buy_list(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, n: int = N) -> list[i
     return out
 
 
-def compute(fs, bench: pd.Series | None) -> dict | None:
-    """Everything the page needs for one market with a verified rule. None for markets that only show data."""
+def compute(fs, bench: pd.Series | None, orders: dict | None = None) -> dict | None:
+    """Everything the page needs for one market with a verified rule. None for markets that only show data.
+    `orders`: what the model portfolio was told on the days since it went live, {(version, freq): {date: codes}}."""
     if fs.market not in GATES:
         return None
     ctx = context(fs, bench)
@@ -359,10 +363,12 @@ def compute(fs, bench: pd.Series | None) -> dict | None:
         v = {"name": vname, "gates": list(keys), "total": tot, "rank": r, "pass": buy, "n_pass": int((buy[t] & np.isfinite(tot[t])).sum()),
              "list": buy_list(ctx, tot, buy), "perf": {}, "book": {}}
         for freq in ("M", "Q"):
-            sims, nav, s0 = run(ctx, tot, buy, freq, slip=slip)
+            sims, nav, s0 = run(ctx, tot, buy, freq, slip=slip, forced=live.forced(ctx, (orders or {}).get((vk, freq))))
             v["perf"][freq] = result(ctx, sims, nav, s0, split, freq)
-            live = 0 if freq == "M" else Q_PHASE[fs.market]
-            v["book"][freq] = book(ctx, sims[live], tot, freq)
+            sim = sims[0 if freq == "M" else Q_PHASE[fs.market]]
+            v["book"][freq] = book(ctx, sim, tot, freq)
+            v["book"][freq]["live"] = live.model_return(ctx, sim)
+            v.setdefault("target", {})[freq] = [str(ctx.codes[j]) for j in sim.holdings.get(t, [])]
         out["versions"][vk] = v
         p = v["perf"]["M"]
         log.info("gates %s/%s: %d tradable, %d pass every gate, list %d, model holds %d", fs.market, vk, out["n_ok"], v["n_pass"],

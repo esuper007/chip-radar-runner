@@ -61,3 +61,14 @@ def test_trades_and_the_coming_adjustment_day(run):
     assert "2027-01-11 是調整日" in text
     text, _ = run(st, total=90, asof="2027-01-09")
     assert text.strip() == "沒有新提醒"
+
+
+def test_when_a_market_needs_a_new_run(monkeypatch):
+    now = sync.dt.datetime(2026, 12, 23, 14, 20)                      # 22:20 in Taipei, 09:20 in New York
+    monkeypatch.setattr(sync, "utcnow", lambda: now)
+    ok = lambda at: [{"ok": True, "at": at}]
+    assert str(sync.expected("tw")) == "2026-12-23" and str(sync.expected("us")) == "2026-12-22"
+    assert not sync.stale("tw", "2026-12-23", [])
+    assert sync.stale("tw", "2026-12-22", ok("2026-12-23T04:00:00Z"))        # ran before today's data was out
+    assert not sync.stale("tw", "2026-12-22", ok("2026-12-23T14:00:00Z"))    # just tried: a holiday
+    assert sync.stale("us", "2026-12-21", ok("2026-12-23T00:30:00Z"))        # tried long ago, prices were incomplete: once more
