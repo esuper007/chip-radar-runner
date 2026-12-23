@@ -71,10 +71,10 @@ claude.ai 儀表板「籌碼雷達」
 | `pipeline/gates.py` | 關卡、總分、買進名單、模型持股、成績 |
 | `pipeline/strategy.py` | 投資組合模擬與績效統計 |
 | `pipeline/study.py` | 每週的依據 |
-| `pipeline/live.py` | 上線後的實際紀錄 |
+| `pipeline/live.py` | 上線後的實際紀錄：每天公布的名單和模型持股的買賣，存檔後不再更改 |
 | `pipeline/output.py` | 輸出儀表板用的 JSON |
 | `pipeline/quality.py` | 資料檢查 |
 | `pipeline/store.py` | Release 歷史資料存取（多個工作同時寫入時會安全合併） |
 | `scripts/sync.py` | 排程工作用：觸發更新、整理要上傳的檔案、產生提醒 |
 | `dashboard/index.html` | 儀表板頁面原始碼 |
-| `tests/` | `python -m tests.test_strategy`、`python -m tests.test_sources` |
+| `tests/` | `python -m pytest tests` |

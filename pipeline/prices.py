@@ -138,12 +138,19 @@ def update_bench(store: Store, years_back: int = 14) -> None:
 def fund_series(symbols: list[str], years_back: int = 13) -> dict[str, pd.Series]:
     """Total-return history of a few funds (comparison only, not stored)."""
     today = dt.date.today()
-    try:
-        df = download({s: s for s in symbols}, today.replace(year=today.year - years_back, day=1))
-    except Exception as e:
-        log.warning("fund prices: %s", type(e).__name__)
-        return {}
-    return {c: g.assign(date=pd.to_datetime(g["date"])).set_index("date")["adj_close"].sort_index() for c, g in df.groupby("code")}
+    got: dict[str, pd.Series] = {}
+    for k in range(5):                                    # one fund at a time gets refused now and then
+        left = [s for s in symbols if s not in got]
+        if not left:
+            break
+        time.sleep(20 * (k > 0))
+        try:
+            df = download({s: s for s in left}, today.replace(year=today.year - years_back, day=1))
+        except Exception as e:
+            log.warning("fund prices: %s", type(e).__name__)
+            continue
+        got.update({c: g.assign(date=pd.to_datetime(g["date"])).set_index("date")["adj_close"].sort_index() for c, g in df.groupby("code")})
+    return got
 
 
 def bench_series(store: Store) -> pd.Series | None:
@@ -209,14 +216,14 @@ def last_closes(symbols: dict[str, str], recent: pd.DataFrame, last_day: dt.date
         log.info("last session %s: no quotes for that day (holiday?), %d codes without a bar", last_day, len(todo))
         return pd.DataFrame(columns=cols)
     rows, left = [], todo
-    for k in range(4):                                    # Yahoo refuses some requests when it is busy: ask again, more slowly
-        with ThreadPoolExecutor(workers if k == 0 else 4) as ex:
+    for k in range(8):                                    # Yahoo refuses some requests when it is busy: ask again, more slowly
+        with ThreadPoolExecutor(workers if k == 0 else 3) as ex:
             res = list(ex.map(quote, left))
         rows += [x for x in res if x]
         left = [c for c, x in zip(left, res) if x is False]
         if len(left) < 0.01 * len(prev) or time.time() - t0 > budget:
             break
-        time.sleep(20 * (k + 1))
+        time.sleep(30)
     log.info("last session %s: daily bars missing for %d of %d codes, %d closes taken from quotes, %d requests failed", last_day,
              len(todo), len(prev), len(rows), len(left))
     return pd.DataFrame(rows, columns=cols)
