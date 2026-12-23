@@ -1,78 +1,92 @@
 ---
-name: global-chip-analysis
-description: 全球股票籌碼分析（台、美、日、港、陸股）：法人、主力、大戶散戶、董監內部人、融資融券、借券放空等籌碼面解讀，並給出 1 季、半年、1 年的漲跌機率與區間。當使用者問某檔股票或某個市場的籌碼、法人動向、大戶持股、融資融券、空單、籌碼排行，或要更新籌碼雷達儀表板時使用。
+name: "global-chip-analysis"
+description: "全球股票籌碼分析。台、美、陸股依驗證過的籌碼關卡給買進名單、續抱或換掉；港、日股只列籌碼數據。問個股或市場籌碼、現在可以買什麼、該不該續抱，或要更新籌碼雷達儀表板時使用。"
 ---
 
 # 全球籌碼分析
 
-程式與資料分放兩個 GitHub repo：
-- `esuper007/chip-radar-runner`（公開）：程式（`pipeline/`）與 GitHub Actions 工作流程。公開 repo 的 Actions 不計分鐘數。這裡不放任何資料、email 或權杖。
-- `esuper007/chip-radar`（私有）：資料倉庫。Release `store-<市場>` 是歷史資料與模型，`dist` 分支是每天算好的結果，每個市場一個資料夾 `<tw|us|jp|hk|cn>/`。
-- 工作流程用 runner repo 的 Secret `DATA_TOKEN`（只能讀寫 `chip-radar` 內容的權杖）存取私有 repo；`SEC_CONTACT` 是 SEC 要求的聯絡 email。權杖失效時，所有工作會在第一步「Check secrets」或存取資料時失敗，要請使用者重新產生並更新 Secret。
-- 儀表板 artifact「籌碼雷達」（https://claude.ai/artifact/TR1wdSdupeQtdjmJ9PsaoF）顯示的就是 `dist` 的內容。
+## 1. 東西放在哪裡
 
-## 1. 取得最新結果
+- **儀表板**「籌碼雷達」：https://claude.ai/artifact/TR1wdSdupeQtdjmJ9PsaoF
+- **使用手冊**（Claude Docs）：https://claude.ai/code/artifact/06d858d1-379b-4791-bf64-72cf242d50da ，內容節點 `efe7988a-2dac`。使用者問某個數字怎麼算、怎麼看，先讀手冊再回答。
+- **結果**：私有 repo `esuper007/chip-radar` 的 `dist` 分支，每個市場一個資料夾 `tw|us|cn|hk|jp`。
+- **程式**：公開 repo `esuper007/chip-radar-runner`。根目錄的 `CLAUDE.md` 是維護規則，改程式前先讀。
+
+台、美、陸股有買賣規則（買進名單、模型持股、成績）。港、日股只有籌碼數據，不要自己給買賣結論。
+
+## 2. 取得最新結果
 
 ```bash
 git clone --depth 1 --branch dist https://github.com/esuper007/chip-radar /tmp/chip-dist
 ```
-若 clone 失敗（403/404），先用 `add_repo`（owner `esuper007`、repo `chip-radar`）把 repo 加進這個工作階段再 clone。
+clone 失敗（403 或 404）時，先用 `add_repo` 加入 `esuper007/chip-radar` 再試。檔案副檔名是 .js，內容是純 JSON。用 Python 讀需要的部分，不要把整個檔案印到對話裡。
 
-每個市場的檔案（副檔名是 .js，內容是純 JSON）：
-| 檔案 | 內容 |
+**`summary.js`**
+
+| 欄位 | 內容 |
 |---|---|
-| `summary.js` | 資料日 `asof`、各資料集最新日期 `freshness`、資料品質報告 `quality`（`checks` 各項檢查是否通過、`sources` 每個資料集的來源與是否官方）、前/後 30 名、市場層級籌碼序列、模型回測成績 `metrics`、因子中文名稱 `labels` |
-| `screen.js` | `asof` 與 `rows`：每檔一列。`c` 代號、`n` 名稱、`i` 產業、`x` 上市別、`liq` 是否流動性足夠、`px` 收盤、`sc` 綜合分數、`sub` 子分數、`f` 關鍵因子（名稱見 `summary.labels`）、`sig` 訊號、`fc` 預測 |
-| `series_<k>.js` | 流動性足夠的股票：近 130 個交易日的還原股價與分數（`dates`），籌碼序列為每週一點（`wdates`）；`k = sum(ord(ch) for ch in 代號) % 8` |
-| `metrics.json` | 每週六的逐步往前回測結果（與 `summary.metrics` 相同） |
-| `_logs/<市場>.log` | 最近一次執行的紀錄，排查資料問題時先看這裡 |
+| `asof`、`freshness`、`quality` | 資料日、各資料集最新日期、資料檢查（`checks` 裡 `ok: false` 的要注意） |
+| `rule` | 規則參數：持有檔數 `n`、續抱門檻 `keep`（前幾 %）、換掉門檻 `exit`（輸給幾 %）、過關分數 `pass`、交易成本 `cost`、對照 ETF `bench` |
+| `gates` | 每個關卡的名稱 `name`、在問什麼 `ask`、用到的數據 `inputs`（`label`、`unit`、`why`、`sign` −1 代表愈低愈好） |
+| `v.<版本>` | `gates` 用到的關卡、`list` 買進名單（依名次）、`avoid` 避開名單、`n_pass` 過關檔數、`book.M` 和 `book.Q` 模型持股（每月、每季）、`perf.M` 和 `perf.Q` 扣成本後的回測 |
+| `study` | 每週重算的證據：`v.<版本>.states` 各總分區間後來的報酬、`drop` 拿掉一關的結果、`tried` 試過沒採用的做法、`walk` 每年只用過去資料重挑關卡的結果、`published` 公開策略、`facts` 單項檢驗 |
+| `live` | 上線後的實際紀錄 |
+| `ref`、`charts`、`market_series` | 參考數據的名稱、走勢欄位、市場層級籌碼序列 |
 
-`fc` 的結構：`fc.{an|ml|is}.{1q|6m|1y}.{p_up,q10,q50,q90}`。`an` 是歷史相似情境（k-NN），`ml` 是 LightGBM，`is` 是樣本內外模型（前 70% 期間建模、後段樣本外驗證，用驗證過的同一個模型帶入目前籌碼預測，區間取自樣本外誤差；成績與係數在 `summary.metrics.<期間>.is`）；1q≈63、6m≈126、1y≈252 個交易日；報酬是含息還原的百分比。
+版本：台股有 `rev`（籌碼＋趨勢＋營收，預設）和 `core`（籌碼＋趨勢），美股和陸股只有 `core`。
 
-`summary.metrics.<1q|6m|1y>` 的結構（每個成績都有 `n` 樣本數、`base_rate_up` 同期實際上漲比例、`hit_rate` 命中率、`auc`、`rank_ic` 排名 IC、`top_minus_bottom_pct` 前後五分位報酬差、`coverage_80` 80% 區間實際覆蓋率）：
-- `ml`、`analog`：每年一折的逐步往前回測（每週六的 weekly-model 產生；尚未跑過時不存在）。
-- `score_only`：只用綜合分數排序的 IC 與報酬差。
-- `is`：`in_sample`、`out_of_sample` 兩組成績、`split` 兩段的起訖日、`coef` 係數（因子從全市場最低排到最高時預期報酬增減的百分點，名稱用 `summary.labels`）。
-- `summary.metrics.group_ic`：各子分數對 1 季報酬的排名 IC（同樣由每週回測產生）。
+`perf.*.full` 和 `oos`（2021 年以後）：`ann` 年化、`ann_b` 同期 ETF、`ann_ew` 平均股票、`mdd` 最大回檔、`sharpe`、`t_b` 對 ETF 領先的 t 值。`book.*.held` 的 `s`：`keep` 續抱、`next` 調整日賣、`sell` 隔天賣。
 
-用 Python 讀取，不要把整個檔案印到對話裡：
+**`screen.js`** 的 `rows` 每檔一列：`c` 代號、`n` 名稱、`i` 產業、`px` 收盤、`ch` 當日漲跌、`ok` 是否在評分範圍、`k.<版本>` 總分百分位（現在、1、5、20 個交易日前）、`g.<關卡>` 關卡分數、`v` 關卡用到的數據、`f` 參考數據、`p` 參考數據的全市場百分位。
+
+**`series_<k>.js`**：近半年股價和總分（`dates`）、每週一點的籌碼走勢（`wdates`），`k = sum(ord(ch) for ch in 代號) % summary.shards`。
+
 ```python
-import json; s = json.load(open('/tmp/chip-dist/tw/screen.js'))
-row = next(r for r in s['rows'] if r['c'] == '2330')
+import json
+D = '/tmp/chip-dist/tw/'; s = json.load(open(D + 'summary.js')); rows = json.load(open(D + 'screen.js'))['rows']
+r = next(r for r in rows if r['c'] == '2330'); ver = next(iter(s['v']))
 ```
 
-## 2. 回答個股問題的結構
+## 3. 回答個股問題
 
-1. **一句話結論**：籌碼面偏多、偏空或中性，附綜合分數與子分數（0–100，是全市場百分位，50 為中性）。
-2. **證據**：挑 3–5 個最關鍵的因子，用 `summary.labels` 的中文名稱，引用數字與方向。台股依序看法人（外資、投信、自營商）、大戶與散戶（集保分級）、信用（融資融券、當沖）、借券放空、董監（持股、質押）。各市場指標的完整說明在 repo 的 `skill/global-chip-analysis/references/indicators.md`（需要時 `git clone --depth 1 https://github.com/esuper007/chip-radar-runner /tmp/chip-main` 後讀取）。
-3. **預測**：分列 1 季、半年、1 年，三種方法的上漲機率、中位數與 10–90% 區間。**一定要附上可信度**：引用 `summary.metrics` 中該期間的命中率與「基準」（`base_rate_up`）、排名 IC；`ml`/`analog` 回測還沒跑過時，改用 `is.out_of_sample` 的成績。命中率沒有明顯高於基準時要直接說明。
-4. **接下來觀察什麼**：2 個具體的籌碼變化。
-5. 結尾一句：這是根據公開資料的統計推估，不構成投資建議。
+先給結論，再給理由，繁體中文，一般投資人看得懂：
 
-**先看資料品質**：回答前檢查 `summary.quality`（`n_fail` 未通過項數、`checks` 每項的 `name`、`ok`、`detail`）；有未通過的項目且與該股票相關（例如融資合計不符、收盤價差異、缺漏日期）時，要在回答開頭說明，必要時降低結論的把握度。引用第三方來源（`sources` 中 `official: false`，例如陸股主力資金）時要註明。
+1. **結論**：總分贏過幾 % 的股票。持有的話照規則是續抱（85 分以上）、下次調整日賣（40 到 84 分）還是換掉（低於 40 分）。沒持有的話，在不在買進名單、第幾名，或哪一關沒過。
+2. **理由**：逐關說分數和背後數據，用 `gates.*.inputs` 的中文名稱。
+3. **同樣狀態的股票後來怎麼樣**：引用 `study.v.<版本>.states` 對應區間（`list` 買進名單，`a` 前 5%、`b` 前 15%、`c` 前 40%、`d` 中段、`e` 後 40%、`f` 最後 20%）的 `60.all.x`，這是一季後和平均股票的差距。
+4. **接下來看什麼**：一兩個會改變結論的數字。
 
-缺資料時照實說明，不要用記憶中的數字補。例如：集保分級從開始執行那週起才累積；預測欄位為空代表已知結果的歷史樣本還不到約 2 年（`summary.train_weeks` 有目前週數）。
+資料檢查有相關的問題要先說。沒有評分的股票，說明是成交太少、規模不夠大還是資料不足。缺的數字照實說，不要用記憶補。不要預測漲跌機率或目標價。
 
-## 3. 補充來源（選用）
+## 4. 回答「現在可以買什麼」「該不該賣」
 
-- 台股個股的董監持股、質押、重大訊息：若有連接 ToAlpha 公開資訊觀測站連接器，用 `resolve_stock` 後查 `insider_holdings`、`insider_trades`、`material_news`。
-- 美股的新聞與情緒：Bigdata.com 連接器。
-- 這些補充只做敘述，不要改寫 `dist` 裡的分數。
+- 直接用 `v.<版本>.list` 和 `book`，說明資料日、下次調整日（`book.*.next`）和每檔 5% 資金的做法。
+- 單一檔贏過平均的機會大約一半，成績來自 20 檔一起持有。使用者只想買一兩檔時要講清楚。
+- 結尾一句：這是固定規則的計算結果，不是投資建議。
 
-## 4. 更新資料
+## 5. 說到成績時
 
-- **同步儀表板**：用 `list_triggers` 找名為「籌碼雷達：同步儀表板」的排程工作，用 `fire_trigger` 觸發。
-- **重新抓資料並重算**：觸發 runner repo 的 GitHub Actions（先用 `add_repo` 加入 `chip-radar-runner`，access `push`）：
+- 一律用扣成本後的數字，和同期 ETF 並列，附最大回檔。
+- 同時說 `study.walk` 的結果（每年只用過去資料重挑關卡，比較接近真的照做會得到的成績）。`t_b` 低於 2 就說領先還不能排除運氣。
+- 美股回測缺少已下市公司的股價，成績偏樂觀。
+
+## 6. 更新資料
+
+- 平常由排程工作每天自動更新。要馬上更新，在 runner repo 觸發單一市場：
   ```bash
   gh api -X POST repos/esuper007/chip-radar-runner/actions/workflows/market-daily.yml/dispatches -f ref=main -f 'inputs[market]=tw'
   ```
-  五個市場一次更新：改送 `all-markets.yml`（只要 `-f ref=main`，依序跑台、日、港、陸、美股）。同一時間只會有一個在執行、一個在排隊；查進度用 `GET .../actions/workflows/<檔名>/runs?per_page=5`。
-  抓資料時若某天只公布了一部分（例如上櫃有、上市還沒出），筆數明顯偏少的近期日期會在下次執行自動重抓。
-- **回補歷史**：`backfill.yml`，輸入 `market`、`start`（YYYY-MM-DD），會自動分段接力。
-- **重新訓練模型與回測**：`weekly-model.yml`（每週六自動執行；平日只載入存好的模型）。
+  五個市場一起：`all-markets.yml`。重算成績與依據：`weekly-study.yml`（`inputs[market]=all`）。回補歷史：`backfill.yml`（`market`、`start`）。
+- 把 `dist` 搬進儀表板：runner repo 的 `scripts/sync.py`，用法寫在檔案開頭。
+- 失敗時先看 `dist/_logs/<市場>.log`。權杖 `DATA_TOKEN` 失效時每個工作都會在存取資料時失敗，要請使用者更新 Secret。
 
-## 5. 修改指標或模型
+## 7. 修改規則
 
-- 各市場因子在 `pipeline/markets/<市場>.py` 的 `build_factors()`，評分面向與權重在同一函式的 `spec`、`weights`。
-- 預測方法在 `pipeline/predict.py`；回測一律保留「訓練資料的標籤期間必須在測試期間開始前結束」的規則，避免偷看未來。
-- 程式改在 `chip-radar-runner` 的 main 分支。這個 repo 和它的執行紀錄是公開的：程式只能記錄欄位名稱與筆數，不要印出資料數值、email 或權杖。改完先用 `tests/synthetic_tw.py` 產生假資料跑 `python -m pipeline.run build tw --backtest` 確認不會壞，再 push。
+- 關卡、門檻、換股規則在 `pipeline/gates.py`，證據在 `pipeline/study.py`，各市場的數據在 `pipeline/markets/<市場>.py`。
+- 任何新關卡都要先證明：扣成本後有幫助、拿掉會變差、只用過去資料時也會被挑中。沒有明顯變好就不加。
+- 只用當時已公布的資料。改完跑 `python3 -m pytest tests` 再推到 main。
+- 公開 repo 的程式和紀錄只能出現欄位名稱與筆數，不印資料數值、email 或權杖。
+
+## 8. 手冊同步
+
+儀表板上的功能、數據、驗證方法、門檻或排程有任何改變，同一次工作內更新手冊：先讀大綱（`projection: outline`），只改需要改的段落，並在「更新紀錄」表格最上方加一列（日期、項目、一行說明）。手冊寫畫面上是什麼、怎麼算、怎麼看，不寫程式細節。沒有 Docs 工具時，告訴使用者手冊尚未同步並列出要改的地方。

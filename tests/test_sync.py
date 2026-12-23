@@ -1,0 +1,63 @@
+"""The daily reminder: says what needs action once, and stays quiet otherwise."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+import sync  # noqa: E402
+
+
+def make(out, asof="2026-12-23", total=30, today=False, sell="keep", nxt="2027-01-11"):
+    rule = {"keep": 15, "exit": 60, "pass": 50}
+    book = {"held": [{"c": "1", "n": "甲", "s": sell}], "buys": [{"c": "2", "n": "乙"}] if sell == "sell" else [], "next": nxt, "today": today}
+    for m in sync.MARKETS:
+        d = out / "data" / m
+        d.mkdir(parents=True, exist_ok=True)
+        s = {"asof": asof, "alerts": {"data": []}}
+        if m == "tw":
+            s |= {"rule": rule, "gates": {"big": {"name": "大錢在買"}}, "v": {"rev": {"gates": ["big"], "book": {"M": book, "Q": book}}}}
+            (d / "screen.js").write_text(json.dumps({"rows": [{"c": "9", "n": "丙", "k": {"rev": [total]}, "g": {"big": 20}}]}))
+        (d / "summary.js").write_text(json.dumps(s))
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sync, "expected", lambda m: sync.dt.date(2026, 12, 23))
+    watch = tmp_path / "w.json"
+    watch.write_text(json.dumps({"data": {"items": [{"m": "tw", "c": "9"}]}}))
+
+    def go(state="-", **kw):
+        make(tmp_path, **kw)
+        try:
+            sync.remind(tmp_path, str(watch), "-", state)
+        except SystemExit as e:
+            assert e.code == 3
+        keep = tmp_path / "old.json"
+        keep.write_text((tmp_path / "state.json").read_text())
+        return capsys.readouterr().out, str(keep)
+    return go
+
+
+def test_a_fall_below_the_limit_is_told_once(run):
+    text, st = run()
+    assert "丙 9" in text and "該換掉" in text and "大錢在買" in text
+    text, _ = run(st)
+    assert text.strip() == "沒有新提醒"
+
+
+def test_a_dip_out_of_the_top_waits_for_the_adjustment_day(run):
+    text, st = run(total=70)
+    assert text.strip() == "沒有新提醒"
+    text, _ = run(st, total=70, asof="2026-12-24", today=True)
+    assert "今天是調整日" in text and "丙 9" in text
+
+
+def test_trades_and_the_coming_adjustment_day(run):
+    text, st = run(total=90, sell="sell")
+    assert "賣 甲 1；買 乙 2" in text
+    text, st = run(st, total=90, asof="2027-01-08")
+    assert "2027-01-11 是調整日" in text
+    text, _ = run(st, total=90, asof="2027-01-09")
+    assert text.strip() == "沒有新提醒"
