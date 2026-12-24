@@ -169,3 +169,15 @@ def test_when_a_market_needs_a_new_run(monkeypatch):
     assert sync.stale("us", "2026-12-21", ok("2026-12-23T00:30:00Z"))        # tried long ago, prices were incomplete: once more
     at(monkeypatch, 2026, 12, 26, 4, 0)
     assert str(sync.expected("us", SHUT["us"])) == "2026-12-24" and not sync.stale("us", "2026-12-24", [], SHUT["us"])        # Christmas
+
+
+def test_the_page_learns_when_it_was_last_checked_even_if_nothing_changed(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sync, "fetch_dist", lambda: make(tmp_path / "dist"))
+    sync.collect(tmp_path / "out", "-")
+    first = json.loads(capsys.readouterr().out)
+    assert {"data/tw/summary.js", "data/_sync.json"} <= {f["as"] for f in first["files"]}
+    prev = tmp_path / "prev.json"
+    prev.write_text((tmp_path / "out/data/_sync.json").read_text())
+    sync.collect(tmp_path / "out", str(prev))
+    again = json.loads(capsys.readouterr().out)
+    assert [f["as"] for f in again["files"]] == ["data/_sync.json"] and not again["remove"]

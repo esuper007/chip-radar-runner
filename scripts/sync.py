@@ -4,7 +4,8 @@
                                                  8 minutes (PREV = data/_sync.json of the page)
   python3 scripts/sync.py refresh [--all]        the same for every market whose results are old, whatever day it is
   python3 scripts/sync.py wait                   wait another 8 minutes
-  python3 scripts/sync.py collect OUT PREV       copy the published results to OUT/data, list the files that changed since PREV ("-" if none)
+  python3 scripts/sync.py collect OUT PREV       copy the published results to OUT/data, list the files that changed since PREV ("-" if none) and
+                                                 data/_sync.json, which tells the page when it was last checked
   python3 scripts/sync.py orders OUT PREV PREFS  text of the notification: what to sell and buy today (PREFS = the viewer's choices, "-" if none)
 
 Exit code 3 = nothing to do, 4 = not there yet, call again. Needs `gh` with access to both repositories. Nothing here prints prices.
@@ -196,9 +197,6 @@ def collect(out: Path, prev: str) -> None:
     gone = [k for k in old if k not in files]
     (data / "_sync.json").write_text(json.dumps({"synced_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "asof": asofs,
                                                  "due": {m: due(summary(d, m)) for m in RULE}, "files": files}))
-    if not changed and not gone:
-        print("沒有變動", asofs)
-        sys.exit(3)
     up = changed + ["data/_sync.json"]
     print(json.dumps({"asof": asofs, "files": [{"as": k, "path": str((out / k).resolve())} for k in up], "remove": gone}, ensure_ascii=False))
 
