@@ -47,7 +47,7 @@ def _tpex_table(j) -> tuple[list[str], list[list]]:
         return [], []
     log_fields_once(str(j.get("reportTitle") or best.get("title") or "tpex"), best.get("fields") or [])
     if best.get("data"):
-        log_fields_once("row:" + str(best.get("title") or "tpex"), best["data"][0])
+        log_fields_once("widths:" + str(best.get("title") or "tpex"), [f"{len(best.get('fields') or [])} names", f"{len(best['data'][0])} values a row"])
     return best.get("fields") or [], best.get("data") or []
 
 
