@@ -1,13 +1,13 @@
-"""Helper of the scheduled task that keeps the dashboard page up to date. Runs in the task's own workspace.
+"""Helper of the scheduled task that updates the dashboard page (scripts/task.md). Runs in the task's own workspace.
 
-  python3 scripts/sync.py refresh [--all]                  start the daily job of every market whose results are old, wait up to 8 minutes
-  python3 scripts/sync.py wait                             wait another 8 minutes
-  python3 scripts/sync.py collect OUT PREV                 copy the published results to OUT/data, list the files that changed since
-                                                           PREV (= data/_sync.json of the page, "-" if there is none)
-  python3 scripts/sync.py remind OUT WATCH PREFS STATE     text of the reminder; the new state is written to OUT/state.json
-                                                           (WATCH, PREFS, STATE: json files or "-")
+  python3 scripts/sync.py swap PREV              the adjustment days the page is waiting for: start the jobs that are missing, wait up to
+                                                 8 minutes (PREV = data/_sync.json of the page)
+  python3 scripts/sync.py refresh [--all]        the same for every market whose results are old, whatever day it is
+  python3 scripts/sync.py wait                   wait another 8 minutes
+  python3 scripts/sync.py collect OUT PREV       copy the published results to OUT/data, list the files that changed since PREV ("-" if none)
+  python3 scripts/sync.py orders OUT PREV PREFS  text of the notification: what to sell and buy today (PREFS = the viewer's choices, "-" if none)
 
-Exit code 3 = nothing to do, 4 = jobs still running. Needs `gh` with access to both repositories. Nothing here prints prices or holdings of others.
+Exit code 3 = nothing to do, 4 = not there yet, call again. Needs `gh` with access to both repositories. Nothing here prints prices.
 """
 from __future__ import annotations
 
@@ -20,9 +20,12 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 RUNNER, DATA = "esuper007/chip-radar-runner", "esuper007/chip-radar"
 MARKETS = {"tw": "台股", "us": "美股", "cn": "陸股", "hk": "港股", "jp": "日股"}
+RULE = ("tw", "us", "cn")                                # markets with a rule; adjustment days exist only for these
+WEEK = "一二三四五六日"
 # UTC offset, and the local hour from which the day's chip data is published
 READY = {"tw": (8, 21.75), "us": (-5, 18.5), "cn": (8, 18.0), "hk": (8, 18.5), "jp": (9, 18.0)}
 
@@ -38,14 +41,21 @@ def utcnow() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
 
 
-def expected(m: str) -> dt.date:
-    """Latest weekday whose data should be out. Exchange holidays are not known here: the job then simply finds nothing new."""
+def expected(m: str, shut=()) -> dt.date:
+    """Latest trading day whose data should be out. `shut`: weekdays without trading; where none are known the job simply finds nothing new."""
     off, hour = READY[m]
     now = utcnow() + dt.timedelta(hours=off)
     d = now.date() if now.hour + now.minute / 60 >= hour else now.date() - dt.timedelta(days=1)
-    while d.weekday() > 4:
+    while d.weekday() > 4 or str(d) in shut:
         d -= dt.timedelta(days=1)
     return d
+
+
+def next_open(day: str, shut=()) -> str:
+    d = dt.date.fromisoformat(day) + dt.timedelta(days=1)
+    while d.weekday() > 4 or str(d) in shut:
+        d += dt.timedelta(days=1)
+    return str(d)
 
 
 def fetch_dist() -> Path:
@@ -54,9 +64,25 @@ def fetch_dist() -> Path:
     return d
 
 
-def asof(d: Path, m: str) -> str:
+def summary(d: Path, m: str) -> dict:
     p = d / m / "summary.js"
-    return json.loads(p.read_text())["asof"] if p.exists() else ""
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def asof(d: Path, m: str) -> str:
+    return summary(d, m).get("asof", "")
+
+
+def shut(s: dict) -> list[str]:
+    return (s.get("closed") or {}).get("days") or []
+
+
+def due(s: dict) -> dict:
+    """What the page waits for next: the new list is worked out after the close of `day`; the viewer trades on `trade`, the
+    session after it, and gets the list that morning at eight in Taiwan (`at`, UTC)."""
+    day = next(iter(s["v"].values()))["book"]["M10"]["next"]
+    t = next_open(day, shut(s))
+    return {"day": day, "trade": t, "at": f"{t}T00:00:00Z"}
 
 
 def runs() -> list[dict]:
@@ -70,14 +96,49 @@ def ready_at(m: str, d: dt.date) -> str:
     return (dt.datetime(d.year, d.month, d.day) + dt.timedelta(hours=hour - off)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def stale(m: str, have: str, mine: list[dict]) -> bool:
+def stale(m: str, have: str, mine: list[dict], off=()) -> bool:
     """Is a new run worth it? Not when the day is there, nor when a run after the data was due found nothing newer
-    less than six hours ago: a holiday, or a source that is late."""
-    day = expected(m)
+    less than six hours ago: a holiday nobody announced, or a source that is late."""
+    day = expected(m, off)
     if have >= str(day):
         return False
     since = max(ready_at(m, day), (utcnow() - dt.timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     return not any(x["ok"] and x["at"] >= since for x in mine)
+
+
+def start(m: str) -> None:
+    gh("api", "-X", "POST", f"repos/{RUNNER}/actions/workflows/market-daily.yml/dispatches", "-f", "ref=main", "-f", f"inputs[market]={m}")
+    time.sleep(1)
+
+
+def swap(prev: str, minutes: float = 8) -> None:
+    now = utcnow()
+    want = {m: x["day"] for m, x in (json.loads(Path(prev).read_text()).get("due") or {}).items() if x["at"] <= now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    if not want:
+        print("還沒到換股的日子")
+        sys.exit(3)
+    missing = lambda d: [m for m, day in want.items() if asof(d, m) < day]
+    left = missing(fetch_dist())
+    if left:
+        log, late = runs(), []
+        for m in left:
+            mine = [x for x in log if x["m"] == m]
+            if any(x["status"] != "completed" for x in mine):
+                continue
+            # a run that saw the day's publication and did not bring it: the source is late, try again after 20 minutes
+            if any(x["at"] >= max(ready_at(m, dt.date.fromisoformat(want[m])), (now - dt.timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")) for x in mine):
+                late.append(m)
+            else:
+                start(m)
+        time.sleep(15)
+        end = time.time() + minutes * 60
+        while time.time() < end and (len(late) == len(left) or any(x["status"] != "completed" for x in runs() if x["m"] in left)):
+            time.sleep(20)
+        left = missing(fetch_dist())
+    if left:
+        print("換股日的資料還沒到齊", {m: want[m] for m in left})
+        sys.exit(4)
+    print("換股日的資料到齊了", want)
 
 
 def refresh(force: bool) -> None:
@@ -87,11 +148,10 @@ def refresh(force: bool) -> None:
     old = []
     for m in MARKETS:
         mine = [x for x in log if x["m"] == m]
-        if not force and not stale(m, have[m], mine):
+        if not force and not stale(m, have[m], mine, shut(summary(d, m))):
             continue
         if not any(x["status"] != "completed" for x in mine):
-            gh("api", "-X", "POST", f"repos/{RUNNER}/actions/workflows/market-daily.yml/dispatches", "-f", "ref=main", "-f", f"inputs[market]={m}")
-            time.sleep(1)
+            start(m)
         old.append(m)
     print("資料日", have, "更新中", old or "無")
     if not old:
@@ -134,7 +194,8 @@ def collect(out: Path, prev: str) -> None:
             asofs[m] = asof(d, m)
     changed = [k for k, v in files.items() if old.get(k) != v]
     gone = [k for k in old if k not in files]
-    (data / "_sync.json").write_text(json.dumps({"synced_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "asof": asofs, "files": files}))
+    (data / "_sync.json").write_text(json.dumps({"synced_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "asof": asofs,
+                                                 "due": {m: due(summary(d, m)) for m in RULE}, "files": files}))
     if not changed and not gone:
         print("沒有變動", asofs)
         sys.exit(3)
@@ -149,80 +210,73 @@ def load(p: str) -> dict:
     return x.get("data", x) if isinstance(x, dict) else {}
 
 
-def remind(out: Path, watch: str, prefs: str, state: str) -> None:
-    items, pref, seen = load(watch).get("items", []), load(prefs), load(state)
-    freq = pref.get("freq") if pref.get("freq") in ("M", "Q") else "M"
-    size = pref.get("n") if pref.get("v", 0) >= 3 and pref.get("n") in ("20", "10") else "10"      # as on the page
-    msg, new = [], {"markets": {}}
-    for m, name in MARKETS.items():
-        s = json.loads((out / "data" / m / "summary.js").read_text())
-        was = seen.get("markets", {}).get(m, {})
-        cur = {"asof": s["asof"], "own": {}, "data": [x["name"] for x in s["alerts"].get("data", [])]}
-        mine = [x["c"] for x in items if x.get("m") == m]
-        lines = []
-        late = (expected(m) - dt.date.fromisoformat(s["asof"])).days
-        cur["late"] = late > 4
-        if cur["late"] and not was.get("late"):
-            lines.append(f"資料停在 {s['asof']}，已經 {late} 天沒有更新（連假期間屬正常）")
-        for x in cur["data"]:
-            if x not in was.get("data", []):
-                lines.append(f"資料檢查需要注意：{x}")
-        if "v" in s:
-            vk = (pref.get("ver") or {}).get(m)
-            vk = vk if vk in s["v"] else next(iter(s["v"]))
-            rows = {r["c"]: r for r in json.loads((out / "data" / m / "screen.js").read_text())["rows"]}
-            nm = lambda c, n: c if m == "us" else f"{n} {c}"
-            b, R = s["v"][vk]["book"][freq + size], s["rule"]
-            if s["asof"] != was.get("asof"):
-                sell = [h for h in b["held"] if h["s"] == "sell"]
-                if sell or b["buys"]:
-                    lines.append(f"模型下一個交易日收盤：賣 {'、'.join(nm(h['c'], h['n']) for h in sell) or '無'}；買 {'、'.join(nm(h['c'], h['n']) for h in b['buys']) or '無'}")
-                trim = [h for h in b["held"] if h.get("to")]
-                if trim:
-                    lines.append("模型下一個交易日收盤減碼：" + "、".join(f"{nm(h['c'], h['n'])} 從 {h['w']:.1%} 減到 {h['to']:.1%}" for h in trim))
-                k = b.get("core") or {}
-                if k.get("do"):
-                    lines.append(f"{nm(k['c'], k['n'])} 目前 {k['w']:.0%}，指數約 {k['k']:.0%}：" + ("賣掉多的部分" if k["do"] == "sell" else "換股剩下的錢拿來補買"))
-                left = (dt.date.fromisoformat(b["next"]) - dt.date.fromisoformat(s["asof"])).days
-                if 0 < left <= 4 and was.get("next") != b["next"]:
-                    lines.append(f"{b['next']} 是換股日，當天收盤後看新名單")
-                    cur["next"] = b["next"]
-                else:
-                    cur["next"] = was.get("next")
-            else:
-                cur["next"] = was.get("next")
-            waiting = []
-            for c in mine:
-                if c == (R.get("core") or {}).get("c"):                          # always held at index weight, whatever its total
-                    continue
-                r = rows.get(c)
-                k = (r or {}).get("k", {}).get(vk, [None])[0]
-                st = "none" if k is None else "keep" if k >= 100 - R["keep"] else "wait" if k >= 100 - R["exit"] else "out"
-                cur["own"][c] = st
-                if st == "wait" and b["today"] and s["asof"] != was.get("asof"):
-                    waiting.append(f"{nm(c, r['n'])}（總分 {k}）")
-                if st == "out" and was.get("own", {}).get(c) != "out":          # a dip out of the top 15% needs no action before the next adjustment day
-                    gs = [(s["gates"][g], r["g"].get(g)) for g in s["v"][vk]["gates"] if s["gates"][g].get("need", True)]
-                    bad = [q["name"] for q, x in gs if (x < q.get("floor", R["pass"]) if x is not None else not q.get("free"))]
-                    lines.append(f"自選股 {nm(c, r['n'])}：總分 {k}，跌破 {100 - R['exit']}，持有的話該換掉{'（沒過：' + '、'.join(bad) + '）' if bad else ''}")
-            if waiting:
-                lines.append(f"今天是換股日，自選股掉出前 {R['keep']}%、持有的話這次換掉：{'、'.join(waiting)}")
-        new["markets"][m] = cur
-        if lines:
-            msg += [f"【{name}】資料日 {s['asof']}"] + ["・" + x for x in lines]
-    Path(out / "state.json").write_text(json.dumps(new, ensure_ascii=False))
-    print("\n".join(msg) if msg else "沒有新提醒")
+def when(m: str, day: str) -> str:
+    """The day and the hour in Taiwan at which the orders of a market are placed."""
+    d = dt.date.fromisoformat(day)
+    today = (utcnow() + dt.timedelta(hours=8)).date()
+    if m == "us":
+        o = dt.datetime(d.year, d.month, d.day, 9, 30, tzinfo=ZoneInfo("America/New_York")).astimezone(ZoneInfo("Asia/Taipei"))
+        return ("今晚" if d == today else f"{d.month}/{d.day}（{WEEK[d.weekday()]}）晚上") + f" {o.hour - 12}:30 後"
+    return ("今天" if d == today else f"{d.month}/{d.day}（{WEEK[d.weekday()]}）") + (" 13:30 收盤前" if m == "tw" else " 15:00 收盤前")
+
+
+def orders(out: Path, prev: str, prefs: str) -> None:
+    """The notification: the first line says it all, then one line for each market that has something to do. The viewer's own number
+    of shares is on the page."""
+    pref, was = load(prefs), (json.loads(Path(prev).read_text()).get("due") or {}) if prev != "-" else {}
+    now, new = utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"), pref.get("v", 0) >= 3
+    freq = pref["freq"] if pref.get("freq") in ("M", "Q") else "M"
+    size = pref["n"] if new and pref.get("n") in ("20", "10") else "10"                        # as on the page
+    msg, n, nxt, late, today, swapped = [], [0, 0, 0], [], [], False, False
+    for m in RULE:
+        if m == "cn" and pref.get("split") == "c":                                             # this split buys no Chinese stocks
+            continue
+        s = summary(out / "data", m)
+        vk, x, d = (pref.get("ver") or {}).get(m), was.get(m) or {}, due(s)
+        b = s["v"][vk if vk in s["v"] else next(iter(s["v"]))]["book"][freq + size]
+        nm = (lambda h: h["c"]) if m == "us" else (lambda h: h["n"])
+        nxt.append((d["trade"], MARKETS[m]))
+        if x and x["at"] <= now and x["day"] > s["asof"]:
+            late.append(MARKETS[m])
+            continue
+        old = bool(x) and x["day"] < s["asof"] and d["day"] != x["day"]                        # updated later than planned: the model has already traded
+        swapped |= bool(b.get("today")) or old
+        sell, buy = [h for h in b["held"] if h["s"] == "sell"], b["buys"]
+        if old:
+            sell += [h for h in b["closed"] if x["trade"] <= h["x"] <= s["asof"]]
+            buy = buy + [h for h in b["held"] if x["trade"] <= h["d"] <= s["asof"] and h["s"] != "sell"]
+        do = [f"{word} {'、'.join(map(nm, hs))}" for word, hs in (("賣", sell), ("買", buy)) if hs]
+        cut = [f"{nm(h)} 減到 {h['to']:.0%}" for h in b["held"] if h.get("to")]
+        k = b.get("core") or {}
+        if k.get("do"):
+            cut.append(f"{nm(k)} {'減到' if k['do'] == 'sell' else '補到'} {k['k']:.0%}")
+        n = [n[0] + len(sell), n[1] + len(buy), n[2] + len(cut)]
+        if do or cut:
+            t = when(m, next_open(s["asof"], shut(s)))
+            today |= t[0] == "今"
+            msg.append(f"{MARKETS[m]}（{t}{'，補做' if old else ''}）：{'；'.join(do + cut)}")
+    head = "、".join(f"{w} {c} 檔" for w, c in zip(("賣", "買", "調整"), n) if c)
+    if head:
+        msg.insert(0, f"籌碼雷達：{'今天' if today else ''}{'換股' if swapped else '有單子'}，{head}")
+        msg.append("要賣幾股、買幾股，看頁面")
+    if late:
+        msg.append(f"{'、'.join(late)}的官方資料還沒到齊，名單還沒算出來，先不要動")
     if not msg:
-        sys.exit(3)
+        t = min(nxt)[0]
+        who = "、".join(w for d, w in nxt if d == t)
+        msg = [f"籌碼雷達：不用動，持股都續抱。下次換股 {int(t[5:7])}/{int(t[8:])}（{WEEK[dt.date.fromisoformat(t).weekday()]}），{who}"]
+    print("\n".join(msg))
 
 
 if __name__ == "__main__":
     c, a = sys.argv[1], sys.argv[2:]
-    if c == "refresh":
+    if c == "swap":
+        swap(a[0])
+    elif c == "refresh":
         refresh("--all" in a)
     elif c == "wait":
         wait(8)
     elif c == "collect":
         collect(Path(a[0]), a[1])
-    elif c == "remind":
-        remind(Path(a[0]), *a[1:4])
+    elif c == "orders":
+        orders(Path(a[0]), *a[1:3])

@@ -38,11 +38,16 @@ def mod(market: str):
 
 
 def cmd_daily(a):
+    from . import closed
     m, st = mod(a.market), Store(a.market)
     st.pull()
     d = parse_date(a.date) if a.date else today_in(m.TZ)
     try:
         res = m.daily(st, d)
+        try:
+            closed.update(st, d)
+        except Exception as e:             # what was read before stays
+            log.error("closed days %s: %s", a.market, type(e).__name__)
     finally:
         st.append("_checks", drain_checks())
         st.push()                          # keep whatever was fetched even if a later step fails
@@ -125,7 +130,7 @@ def _factor_set(a, m, st):
 
 def cmd_build(a):
     """Today's gates, buy list, model portfolio and results -> dist/<market>/."""
-    from . import gates, live, output, quality
+    from . import closed, gates, live, output, quality
     from .prices import bench_series, fx_series
     m, st = mod(a.market), Store(a.market)
     st.pull()
@@ -135,6 +140,9 @@ def cmd_build(a):
     for name in getattr(m, "FRESHNESS_DATASETS", ["price"]):
         df = st.load(name)
         freshness[name] = str(pd.to_datetime(df["date"]).max().date()) if not df.empty else None
+    if a.market in gates.GATES:
+        fs.closed = closed.known(st, fs.calendar[-1])
+        fs.quality.append(closed.check(fs.closed, fs.calendar[-1]))
     qrep = quality.report(st, fs, list(getattr(m, "FRESHNESS_DATASETS", ["price"])), getattr(m, "SOURCES", {}))
     if a.market == "tw":
         qrep["tdcc_progress"] = st.load_meta("tdcc_progress")
