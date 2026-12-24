@@ -59,7 +59,7 @@ h2,h3,p{margin:0}
 @media(max-width:1000px){.more{display:grid}.acts{display:none;position:absolute;top:100%;right:-6px;z-index:12;flex-direction:column;background:var(--surface);border:1px solid var(--rule);box-shadow:0 8px 22px rgba(11,37,69,.28);padding:6px}.acts.open{display:flex}.mast .acts .btn{color:var(--ink);border-color:transparent;text-align:left;min-height:44px;min-width:9.5em}.mast .acts .btn:hover{background:var(--accent-soft)}#btnConv::before{content:"漲跌顏色："}}
 @media(max-width:700px){.mast .row{display:grid;grid-template-columns:auto 1fr;gap:0 10px;padding-block:4px 0}.tabs{grid-column:1/-1;grid-row:2;margin-inline:-9px;justify-content:space-between}.tabs button{padding-inline:9px}.tabs .lg{display:none}}
 .bar .wrap{display:flex;align-items:center;gap:10px;min-height:48px;position:relative}
-.toc{display:flex;flex:1;min-width:0;gap:2px;overflow-x:auto;scrollbar-width:none;margin-left:-10px;padding-right:20px;mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent)}
+.toc{display:flex;flex:1;min-width:0;gap:2px;overflow-x:auto;scrollbar-width:none;margin-left:-10px;padding-right:20px;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent)}
 .toc::-webkit-scrollbar{display:none}
 .toc a{flex:none;color:var(--navy-soft);text-decoration:none;font-size:14px;line-height:22px;padding:11px 10px}
 .toc a:hover{color:var(--navy-ink)}
@@ -96,7 +96,7 @@ ul.plain{margin:6px 0 0;padding-left:1.2em;font-size:14px;max-width:80ch} ul.pla
 .pf h3{font-size:14.5px;font-weight:600;margin:4px 0 2px}
 .pf dl{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1fr) minmax(0,1.12fr);margin:8px 0 0;border-top:1.5px solid var(--rule)} .pf dl>div{padding:9px 3px 0 0} .pf dl>div+div{padding-left:12px;border-left:1px solid var(--line)}
 .pf dt{font-size:13px;color:var(--muted)} .pf dd{margin:0;font-variant-numeric:tabular-nums;font-size:13px;color:var(--muted);line-height:1.45} .pf dd.v{font-size:clamp(18px,6vw,23px);font-weight:600;line-height:1.3;color:var(--ink)}
-.pf .small{margin-top:10px}
+.pf .small{margin-top:10px} .pf a{white-space:nowrap}
 .setl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;align-items:center;margin-top:14px;font-size:14px} .setl b{font-weight:600}
 .ctrl{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;font-size:14px;margin-top:10px;padding:14px;background:var(--bg)}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:2px;background:var(--surface);margin-left:8px;flex-wrap:wrap}
@@ -409,7 +409,7 @@ function plan(m){
   const pre = [next.length ? `到時可能賣 ${next.slice(0, 3).map(h => lk(m, h)).join("、")}${next.length > 3 ? ` 等 ${next.length} 檔` : ""}` : "", c && !c.do && Math.abs(c.w - c.k) * 100 > core(m).band ? `${esc(c.n)}${c.w < c.k ? "補到" : "降到"}約 ${k}` : ""].filter(Boolean).join("，");
   return {m, b, asof: S.sum[m].asof, next: b.next, today: b.today, n: [sell.length, b.buys.length, trim.length, c?.do ? 1 : 0], text: o.map(q => q[1]), html: o.length ? o.map(q => q[0]).join("") : `<span class="muted">${pre || "持股都續抱"}</span>`};
 }
-const phrases = t => t.split(/(?<=[，：])/).map(x => `<span>${x}</span>`).join("");
+const phrases = t => t.replace(/[，：]/g, "$&\n").split("\n").map(x => `<span>${x}</span>`).join("");      // no lookbehind: older Safari cannot read it
 /* the sentence on top: what to do now, and whether the data are recent enough to say so */
 function answer(a){
   const many = a.length > 1, who = l => l.map(x => mName(x.m)).join("、"), lag = x => behind(x.asof, x.m), late = a.filter(lag), due = late.filter(x => Date.parse(x.next) <= dueDay(x.m)), orders = a.filter(x => x.n.some(Boolean)), fresh = orders.filter(x => !lag(x));
