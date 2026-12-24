@@ -426,7 +426,9 @@ const onSeg = (id, f) => { if ($(id)) $(id).onclick = e => { const k = e.target.
 const SIZES = [["10", "10 檔"], ["20", "20 檔"]], FREQS = [["M", "每月"], ["Q", "每季"]];
 const sp = t => /^[A-Za-z]/.test(t) ? " " + t : t;                      // a space between Chinese and a Latin name
 const moves = ([a, b, c, d], me) => (a || b ? [a ? `賣 ${a} 檔` : "", b ? `買 ${b} 檔` : ""] : [c ? `減碼 ${c} 檔` : "", d ? me ? `加碼 ${d} 檔` : "台積電調整比重" : ""]).filter(Boolean).join("、");
-const spread = f => f.ann_lo == null ? "" : `每月哪一天換股，成績會差很多，所以這裡是 ${f.days} 種換股日各自照做的平均。年化最低 ${pc(f.ann_lo)}、最高 ${pc(f.ann_hi)}。`;
+/* what looking only on adjustment days costs a year in points (monthly adjustment; 10 and 20 stocks; 2015 to 2026). For the three markets together the weighted sum: 0.7, as measured */
+const LOOK = {tw: {rev: [1.2, .7], calm: [.4, .5]}, us: {core: [.1, .4]}, cn: {core: [.3, .4]}}, lookCost = m => m === "mix" ? inMix().reduce((q, k) => q + wOf()[k] * lookCost(k), 0) : LOOK[m]?.[verKey(m)]?.[S.n === "10" ? 0 : 1] || 0;
+const spread = f => f.ann_lo == null ? "" : `每月哪一天換股，成績會差很多，所以這裡是 ${f.days} 種換股日各自照做的平均。年化最低 ${pc(f.ann_lo)}、最高 ${pc(f.ann_hi)}。${S.freq === "M" ? `成績假設每天檢查、該提前賣的隔天就賣；只在換股日看的話，年化${lookCost(S.m) < .15 ? "幾乎一樣" : `少 ${num(lookCost(S.m), 1)} 個百分點`}。` : ""}`;
 const tick = x => `<button class="tick" data-open="${esc(x.c)}">${S.m === "us" ? esc(x.c) : `${esc(x.n)} <span class="muted">${esc(x.c)}</span>`}</button>`;
 const lk = (m, h) => `<button class="lk" data-open="${esc(h.c)}" data-m="${m}">${m === "us" ? esc(h.c) : `${esc(h.n)} <span class="muted">${esc(h.c)}</span>`}</button>`;
 const act = (cls, t, x, note = "") => `<span class="act"><i class="${cls}">${t}</i>${x}${note ? `<small>${note}</small>` : ""}</span>`;
