@@ -264,7 +264,32 @@ def opens(market: str, *args) -> None:
     log.info("opens %s: %d trades, %d with an open price", market, len(q), len(ok))
 
 
-TASKS = {"study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd, "opens": opens}
+def probe(market: str, *args) -> None:
+    """Which exchange calendars can be read by a program: status, type and the first characters of each address."""
+    from .common import UA
+    import requests
+    urls = ["https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json",
+            "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json&queryYear=115",
+            "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json&date=20260101",
+            "https://www.twse.com.tw/holidaySchedule/holidaySchedule?response=json&queryYear=115",
+            "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule",
+            "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList?month=2026-12",
+            "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList?month=2027-02",
+            "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList?month=2027-10",
+            "https://www.sse.com.cn/disclosure/dealinstruc/closed/"]
+    out = []
+    for u in urls:
+        try:
+            r = requests.get(u, headers={"User-Agent": UA}, timeout=40)
+            out.append({"u": u, "s": r.status_code, "t": r.headers.get("content-type"), "n": len(r.content), "x": r.content.decode("utf-8", "replace")[:6000]})
+        except Exception as e:
+            out.append({"u": u, "s": type(e).__name__})
+        time.sleep(3)
+        log.info("%s: %s, %s bytes", u.split("/")[2], out[-1]["s"], out[-1].get("n"))
+    output.dump(P("dist/_research") / "calendars.json", out)
+
+
+TASKS = {"study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd, "opens": opens, "probe": probe}
 
 
 def main() -> None:
