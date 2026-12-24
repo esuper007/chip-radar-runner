@@ -8,6 +8,7 @@
   holders tw: the holder tables (集保股權分散) since 2014 from the owner's own download become part of the store
   refs   what the results are compared with, read again: the index fund (tw, us, cn) and the exchange rates (tw)
   study  the weekly evidence, written to dist/_research/ instead of the page's folder
+  opens  the model's trades priced at the open of the day instead of its close
 
 Rule of this public repo: the log only shows field names and counts. Results go to the PRIVATE data repo.
 """
@@ -218,7 +219,52 @@ def study(market: str, *args) -> None:
     run.cmd_study(type("A", (), {"market": market})())
 
 
-TASKS = {"study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
+def opens(market: str, *args) -> None:
+    """The rule trades at the close of the next session. Who cannot be there at that hour (05:00 in Taiwan for New York) trades
+    earlier the same day: the trades of the model portfolios priced at that day's open instead."""
+    import numpy as np
+    import yfinance as yf
+    from pathlib import Path as P
+    from . import gates as G, output, prices, run
+    from .store import Store
+    st = Store(market)
+    st.pull()
+    m = run.mod(market)
+    sym = m.symbols(st)
+    fs = run._factor_set(type("A", (), {"market": market})(), m, st)
+    ctx = G.context(fs, prices.bench_series(st))
+    V = G.facts(ctx)
+    gp, slip = G.gate_percentiles(ctx, V), G.slippage(ctx)
+    keys = next(iter(G.VERSIONS[market].values()))[1]
+    sims, _, s0 = G.run(ctx, G.total(ctx, gp, keys, V), G.all_pass(ctx, gp, keys), "M", G.N, slip=slip)
+    cj = ctx.extra["core"][0] if ctx.extra.get("core") else -1
+    slot = (1 - ctx.extra["core"][1]) / G.N if ctx.extra.get("core") else np.full(len(ctx.cal), 1 / G.N)
+    tr = pd.DataFrame([(i, d, str(ctx.codes[j]), side, slot[d - 1]) for i, x in enumerate(sims) for a, b, j, _ in x.trades if j != cj
+                       for d, side in ((a, 1), (b, -1)) if d > 0], columns=["sim", "t", "code", "side", "w"])
+    tr["date"] = pd.DatetimeIndex(ctx.cal)[tr["t"]]
+    codes = sorted(c for c in tr["code"].unique() if c in sym)
+    out = []
+    for i in range(0, len(codes), 100):
+        part = codes[i:i + 100]
+        df = yf.download([sym[c] for c in part], start="2014-12-01", auto_adjust=False, group_by="ticker", threads=True, progress=False)
+        for c in part:
+            if sym[c] in df.columns.get_level_values(0):
+                x = df[sym[c]][["Open", "Close"]].dropna()
+                out.append(pd.DataFrame({"code": c, "date": pd.DatetimeIndex(x.index).tz_localize(None), "gap": (x["Open"] / x["Close"] - 1).values}))
+    px = pd.concat(out, ignore_index=True)
+    q = tr.merge(px, on=["code", "date"], how="left")
+    ok = q[q["gap"].abs() < .3]
+    yrs = (ctx.cal[-1] - ctx.cal[s0]).days / 365.25
+    res = {"trades": len(q), "priced": len(ok), "years": round(yrs, 1)}
+    for name, x in (("buy", ok[ok["side"] > 0]), ("sell", ok[ok["side"] < 0])):
+        g = x.groupby(x["date"].dt.to_period("M"))["gap"].mean()
+        res[name] = {"n": len(x), "open_over_close": round(float(x["gap"].mean()), 5), "median": round(float(x["gap"].median()), 5), "t": round(float(g.mean() / g.std() * np.sqrt(len(g))), 2)}
+    res["per_year"] = round(float((-ok["side"] * ok["gap"] * ok["w"]).sum() / len(sims) / yrs * len(q) / max(1, len(ok))), 5)      # + = the open would have been better
+    output.dump(P("dist/_research") / f"opens_{market}.json", res)
+    log.info("opens %s: %d trades, %d with an open price", market, len(q), len(ok))
+
+
+TASKS = {"study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd, "opens": opens}
 
 
 def main() -> None:
