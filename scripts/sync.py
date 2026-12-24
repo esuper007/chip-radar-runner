@@ -152,7 +152,7 @@ def load(p: str) -> dict:
 def remind(out: Path, watch: str, prefs: str, state: str) -> None:
     items, pref, seen = load(watch).get("items", []), load(prefs), load(state)
     freq = pref.get("freq") if pref.get("freq") in ("M", "Q") else "M"
-    size = pref.get("n") if pref.get("n") in ("20", "10") else "20"
+    size = pref.get("n") if pref.get("v", 0) >= 3 and pref.get("n") in ("20", "10") else "10"      # as on the page
     msg, new = [], {"markets": {}}
     for m, name in MARKETS.items():
         s = json.loads((out / "data" / m / "summary.js").read_text())
@@ -177,6 +177,9 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
                 sell = [h for h in b["held"] if h["s"] == "sell"]
                 if sell or b["buys"]:
                     lines.append(f"模型下一個交易日收盤：賣 {'、'.join(nm(h['c'], h['n']) for h in sell) or '無'}；買 {'、'.join(nm(h['c'], h['n']) for h in b['buys']) or '無'}")
+                trim = [h for h in b["held"] if h.get("to")]
+                if trim:
+                    lines.append("模型下一個交易日收盤減碼：" + "、".join(f"{nm(h['c'], h['n'])} 從 {h['w']:.1%} 減到 {h['to']:.1%}" for h in trim))
                 k = b.get("core") or {}
                 if k.get("do"):
                     lines.append(f"{nm(k['c'], k['n'])} 目前 {k['w']:.0%}，指數約 {k['k']:.0%}：" + ("賣掉多的部分" if k["do"] == "sell" else "換股剩下的錢拿來補買"))
@@ -199,7 +202,8 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
                 if st == "wait" and b["today"] and s["asof"] != was.get("asof"):
                     waiting.append(f"{nm(c, r['n'])}（總分 {k}）")
                 if st == "out" and was.get("own", {}).get(c) != "out":          # a dip out of the top 15% needs no action before the next adjustment day
-                    bad = [s["gates"][g]["name"] for g in s["v"][vk]["gates"] if (r["g"].get(g) or 0) < R["pass"] and s["gates"][g].get("need", True)]
+                    gs = [(s["gates"][g], r["g"].get(g)) for g in s["v"][vk]["gates"] if s["gates"][g].get("need", True)]
+                    bad = [q["name"] for q, x in gs if (x < q.get("floor", R["pass"]) if x is not None else not q.get("free"))]
                     lines.append(f"你的股票 {nm(c, r['n'])}：總分 {k}，跌破 {100 - R['exit']}，持有的話該換掉{'（沒過：' + '、'.join(bad) + '）' if bad else ''}")
             if waiting:
                 lines.append(f"今天是調整日，你的股票掉出前 {R['keep']}%、持有的話這次換掉：{'、'.join(waiting)}")

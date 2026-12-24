@@ -43,6 +43,7 @@ def load_orders(store) -> dict:
     df = store.load(ORDERS)
     out: dict = {}
     if not df.empty:
+        df = df[pd.to_datetime(df["date"]) >= SINCE]
         x = df["code"].str.split("|", n=2, expand=True)
         for d, v, f, c in zip(pd.to_datetime(df["date"]), x[0], x[1], x[2]):
             out.setdefault((v, f), {}).setdefault(d, []).append(c)

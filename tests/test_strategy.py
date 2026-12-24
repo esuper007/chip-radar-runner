@@ -149,6 +149,81 @@ def test_three_markets_move_money_only_when_far_off():
     assert st["moves"] == 0                                                          # 52.4% against 50%
 
 
+def test_position_cap_and_trim_instruction():
+    """A place that has grown to more than two shares is cut back to one and a half at the next close, on any day."""
+    T = 40
+    px = np.full((T, 4), 100.0)
+    px[10:, 0] = 260.0                                            # stock 0 of four equal places: 25% -> 46%, still below 50%
+    px[20:, 0] = 400.0                                            # -> 57% of the whole
+    ctx = market(np.minimum(px, 1e9))
+    buy = np.ones((T, 4), bool)
+    score = np.tile([4.0, 3.0, 2.0, 1.0], (T, 1))
+    sim = S.simulate(ctx, np.arange(5, T), buy, buy, score, 4, start=5, costs=(0, 0), grow=(2.0, 1.5))
+    free = S.simulate(ctx, np.arange(5, T), buy, buy, score, 4, start=5, costs=(0, 0))
+    assert free.weight[0] > 0.57 and np.isclose(sim.weight[0], 0.375) and np.isclose(sim.nav[-1], free.nav[-1])
+    last = S.simulate(ctx, np.arange(5, 21), buy, buy, score, 4, start=5, costs=(0, 0), grow=(2.0, 1.5))
+    assert last.trims == {}                                       # instructions are only given for the last day of the data
+    short = market(px[:21])
+    today = S.simulate(short, np.arange(5, 21), buy[:21], buy[:21], score[:21], 4, start=5, costs=(0, 0), grow=(2.0, 1.5))
+    assert list(today.trims) == [0] and np.isclose(today.trims[0], 0.375)
+
+
+def test_theme_cap():
+    """Stocks that move together count as one theme even when their industry codes differ."""
+    rng = np.random.default_rng(3)
+    T = 200
+    wave = rng.normal(0, 0.03, T)
+    own = rng.normal(0, 0.01, (T, 6))
+    r = own + np.where(np.arange(6) < 4, wave[:, None], 0.0)      # stocks 0-3 share one driver, 4 and 5 do not
+    ctx = market(100 * np.exp(np.cumsum(r, axis=0)), industry=list("ABCDEF"))
+    ctx.ew = np.zeros(T)
+    assert S.kin(ctx, T - 1, 0, [1, 2]) == 2 and S.kin(ctx, T - 1, 4, [0, 1]) == 0 and S.kin(ctx, T - 1, 0, []) == 0
+    buy = np.ones((T, 6), bool)
+    score = np.tile(np.arange(6, 0, -1.0), (T, 1))
+    sim = S.simulate(ctx, np.array([150]), buy, buy, score, 4, ind_cap=0.5, kin_cap=0.5)
+    assert sim.holdings[150] == [0, 1, 4, 5]
+
+
+def test_disposition_blocks_buying_only():
+    from pipeline.markets.tw import under_disposition
+    cal = pd.bdate_range("2024-01-01", periods=10)
+    d = pd.DataFrame([dict(date=cal[2], code="2330", start=cal[3], end=cal[6]), dict(date=cal[8], code="9999", start=cal[9], end=cal[9])])
+    b = under_disposition(d, cal, pd.Index(["1101", "2330"]))
+    # announced on the evening of day 2: from then on the next session is under disposition; the evening of day 5 is the last one
+    assert not b["1101"].any() and b["2330"].tolist() == [False, False, True, True, True, True, False, False, False, False]
+
+
+def test_weights_and_conditions_of_gates():
+    T, N = 3, 4
+    fs = type("F", (), {})()
+    ctx = S.Ctx(fs, pd.bdate_range("2024-01-01", periods=T), pd.Index(list("abcd")), *(np.ones((T, N)) for _ in range(3)), np.ones((T, N), bool), np.zeros(T), np.zeros(T), np.full(N, -1), "us")
+    P = {"big": np.tile([1.0, 0.5, 0.2, 0.9], (T, 1)), "price": np.tile([0.4, 0.5, 0.8, 0.6], (T, 1))}
+    V = {"f13_w_chg": np.ones((T, N))}
+    assert np.allclose(G.total(ctx, P, ("big", "price"), V)[0], [0.8, 0.5, 0.4, 0.8])                      # chips count twice
+    assert np.allclose(G.total(ctx, P, ("big", "price"), V, once=True)[0], [0.7, 0.5, 0.5, 0.75])
+    ctx.extra["buy"] = np.ones((T, N), bool)
+    assert G.all_pass(ctx, P, ("big", "price"))[0].tolist() == [False, True, False, True]
+    ctx.market = "cn"
+    P = {"big": np.full((T, N), 0.9), "price": np.full((T, N), 0.9), "calm": np.full((T, N), 0.9), "margin": np.tile([0.2, 0.4, np.nan, 0.9], (T, 1))}
+    keys = ("big", "price", "calm", "margin")
+    assert G.all_pass(ctx, P, keys)[0].tolist() == [False, True, True, True]                                # unknown margin does not block
+    assert np.allclose(G.total(ctx, P, keys)[0], 0.9)                                                       # and it is no part of the total
+    ctx.extra["block"] = np.tile([False, True, False, False], (T, 1))
+    assert G.all_pass(ctx, P, keys)[0].tolist() == [False, False, True, True] and G.all_pass(ctx, P, keys, block=False)[0, 1]
+
+
+def test_adjustment_days_and_their_average():
+    for m in G.GATES:
+        days = [p[1] for p in G.phases(m, "M")]
+        assert len(days) == len(set(days)) == 9 and days[0] == G.ANCHOR[m] and len(G.phases(m, "Q")) == 9 and G.phases(m, "Q")[0] == ("Q", G.ANCHOR[m], G.Q_PHASE[m])
+    cal = pd.bdate_range("2020-01-01", periods=520)
+    ctx = type("C", (), {"cal": cal, "bench": np.zeros(520), "ew": np.zeros(520)})()
+    a, b = np.linspace(1, 1.2, 520), np.r_[np.linspace(1, 0.8, 260), np.linspace(0.8, 1.4, 260)]
+    r, one = G.across(ctx, [a, b], 0, 519), S.perf(ctx, b, 0, 519)
+    assert r["days"] == 2 and np.isclose(r["rdd"], one["rdd"] / 2, atol=1e-4) and np.isclose(r["rdd_w"], one["rdd"], atol=1e-4)      # not the fall of the averaged value
+    assert r["ann_lo"] < r["ann"] < r["ann_hi"] and G.yearly(ctx, [a, b], 0)[0]["y"] == 2020
+
+
 def test_points_agree_with_the_rule():
     assert [G.points(x) for x in (0.4999, 0.5, 0.8499, 0.85, 1.0, np.float32(0.4), np.nan)] == [49, 50, 84, 85, 99, 40, None]
 

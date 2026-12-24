@@ -431,12 +431,13 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     amount = close * vol
     f = {}
     if not mg.empty:
-        mb = W(mg, "margin_bal", 3)        # exchanges publish margin the next morning
+        M = lambda col: W(mg, col, 3).shift(1)      # exchanges publish margin the next morning: in the evening the day before is known
+        mb = M("margin_bal")
         f["margin_amt_ratio"] = mb / (rsum(amount, 20) / 20).where(lambda x: x > 0)    # 融资余额/日均成交额
         f["margin_chg_20"] = pct_chg(mb, 20)
         f["margin_chg_5"] = pct_chg(mb, 5)
-        f["short_qty_chg_20"] = pct_chg(W(mg, "short_qty", 3), 20)
-        f["short_dtc"] = W(mg, "short_qty", 3) / (rsum(vol, 20) / 20).where(lambda x: x > 0)   # 融券余量/日均量
+        f["short_qty_chg_20"] = pct_chg(M("short_qty"), 20)
+        f["short_dtc"] = M("short_qty") / (rsum(vol, 20) / 20).where(lambda x: x > 0)   # 融券余量/日均量
     if not nb.empty:
         f["north_pct"] = W(nb, "north_pct", 5)
     if not lhb.empty:

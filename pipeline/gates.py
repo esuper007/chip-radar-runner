@@ -3,12 +3,17 @@
 A gate is one question about a stock ("are its shares moving from small holders to large ones?"). It is answered with one to four measured facts; each
 fact is turned into a percentile among all tradable stocks of that day, and the gate is the percentile of their average.
   pass      the stock is better than at least half of the market on that gate (percentile >= 50)
-  total     the plain average of the gates of a version, again as a percentile among tradable stocks
-  buy list  the 20 (or 10) best totals among the stocks that pass every gate, at most 30% from one industry. Calm in Taiwan
-            (need=False) is the exception: as a condition it kept the leaders of every bull market off the list, so it
-            only counts in the total
+  total     the average of the gates of a version, again as a percentile among tradable stocks. A gate can count twice
+            (US chips) or not at all (weight 0: a condition only)
+  buy list  the 10 (or 20) best totals among the stocks that pass every gate, at most 30% from one industry and 30% from one
+            theme (stocks that move together, whatever their industry code says). Some gates (need=False) are no condition and
+            only count in the total: calm kept the leaders of every bull market off the list, and the number of
+            shareholders and the dealers' buying are good at ordering stocks but poor at excluding them
   hold      on an adjustment day (monthly or quarterly) a holding stays if its total is still in the best 15%;
             on any other day it is replaced only if its total has fallen below 60% of the market
+  size      every place gets the same money; a holding that has grown to twice its share is cut back to that. Without this
+            one stock that rose sixteenfold and then lost 60% in three weeks (July 2020) caused the worst fall behind the fund
+  block     Taiwan: a stock under disposition (matched only every few minutes, payment in advance) is not bought
   core      Taiwan: TSMC is always held at its weight in the 0050 fund and the list shares the rest. The fund is more than
             half TSMC, so a list of equal parts is mostly a bet against TSMC, which has nothing to do with chips.
 Which facts are used was decided by what they were worth after costs (pipeline/research.py). Facts that did not help
@@ -27,13 +32,15 @@ from . import live
 from . import strategy as S
 from .common import log
 
-N = 20                 # stocks on the list
-SIZES = (20, 10)       # the page shows both
+N = 10                 # stocks on the list
+SIZES = (10, 20)       # the page shows both
 CORE = {"tw": ("2330", 0.8, 50)}     # held at index weight: code, share of the other companies' value that is free to trade, companies in the index
 KEEP = 0.85            # on an adjustment day a holding stays if its total percentile is at least this (best 15%)
 EXIT = 0.40            # on any other day it is replaced once 60% of the market is better
 PASS = 0.50            # a gate is passed when the stock is better than half of the market
 IND_CAP = 0.30
+KIN_CAP = 0.30         # the same for one theme (strategy.kin)
+GROW = (2.0, 1.5)      # a holding that is worth more than two equal places is cut back to one and a half
 OOS_FROM = "2021-01-01"      # results before and after this day are shown separately
 START = 260                  # trading days of history needed first (one-year high, one-year cost)
 SOFT = 0.5             # ranking also covers stocks down to this share of the minimum traded value, so that a holding is
@@ -60,6 +67,9 @@ class Gate:
     inputs: tuple
     need: bool = True       # False: counts in the total only, a stock may be bought without passing it
     gap: str = ""           # shown when a stock has no score on this gate
+    weight: int = 1         # how often it counts in the total; 0 = a condition only
+    floor: float = PASS     # percentile that has to be reached
+    free: bool = False      # a stock without this fact is not blocked (it cannot be bought on margin, for example)
 
 
 HIGH = Inp("x_high", 1, "距一年高點", "%", 1, "愈接近一年高點，表示這一年買進的人幾乎都賺錢，沒有套牢賣壓")
@@ -80,13 +90,17 @@ GATES = {
         "rev": Gate("營收在成長", "最近公布的月營收有沒有加速", (
             Inp("rev_accel", 1, "營收加速", "百分點", 1, "近 3 個月營收年增率，比三個月前的同一個數字高多少"),
             Inp("rev_yoy_3m", 1, "近 3 個月營收年增率", "%", 1, "最近 3 個月合計營收和去年同期比"))),
+        "holders": Gate("股東人數減少", "持有這檔股票的人是不是變少了", (
+            Inp("holders_chg_13w", -1, "股東人數一季變化", "%", 1, "同樣的股數由比較少的人持有，表示股票在集中"),), need=False),
+        "dealer": Gate("自營商在買", "券商自己的資金是不是在買進", (
+            Inp("dealer_net_20", 1, "自營商 20 日買賣超占股本", "%", 3, "只算自行買賣，不含為了避險的部位。外資和投信的買賣超沒有這個效果", scale=0.01),), need=False),
     },
     "us": {
         "big": Gate("大錢在買", "大型投資人上一季是不是在加碼", (
             Inp("f13_w_chg", 1, "集中型經理人配置變化", "基點", 1, "持股 5–100 檔、管理 1 億美元以上的投資人，平均把多少資金移到這檔股票"),
             Inp("f13_act_chg", 1, "集中型經理人持有家數變化", "百分點", 2, "持有這檔股票的集中型投資人比例，比上一季增加多少"),
             Inp("f13_top_chg", 1, "列入前十大持股的家數變化", "百分點", 2, "把它放進自己前十大持股的集中型投資人比例變化"),
-            Inp("f13_breadth_chg", 1, "全部機構持有家數變化", "百分點", 2, "所有 13F 申報機構中，持有家數比例的變化"))),
+            Inp("f13_breadth_chg", 1, "全部機構持有家數變化", "百分點", 2, "所有 13F 申報機構中，持有家數比例的變化")), weight=2),
         "price": Gate("股價有確認", "股價是不是真的在反映買盤", (HIGH, COST)),
     },
     "cn": {
@@ -95,13 +109,15 @@ GATES = {
         "price": Gate("股價有確認", "股價是不是站在高檔", (HIGH,)),
         "calm": Gate("走勢平穩", "是不是已經追高或波動太大", (
             CALM, Inp("ret_20", -1, "近 20 日漲跌", "%", 1, "短線沒有急漲，追高在陸股歷來吃虧"))),
+        "margin": Gate("融資沒有大增", "借錢買進的人是不是突然變多", (
+            Inp("margin_chg_20", -1, "融資餘額 20 日變化", "%", 1, "融資增加最多的三分之一不買。借錢買進的人一擁而上之後，股價後來通常比較弱"),), weight=0, floor=0.33, free=True),
     },
 }
 
 VERSIONS = {        # the first one is what the page opens with
-    "tw": {"rev": ("積極", ("big", "short", "price", "rev")), "calm": ("穩健", ("big", "short", "price", "calm", "rev"))},
+    "tw": {"rev": ("積極", ("big", "short", "price", "rev", "holders", "dealer")), "calm": ("穩健", ("big", "short", "price", "calm", "rev", "holders", "dealer"))},
     "us": {"core": ("籌碼＋趨勢", ("big", "price"))},
-    "cn": {"core": ("籌碼＋趨勢", ("big", "price", "calm"))},
+    "cn": {"core": ("籌碼＋趨勢", ("big", "price", "calm", "margin"))},
 }
 VERSION_NOTES = {"tw": {"rev": "不管股價波動大小。報酬較高，落後指數時也落後較多", "calm": "走勢愈平穩，總分愈高。報酬較低，但比較不會大幅落後指數"}}
 TOP_CAP = {"us": 1000}          # only the largest companies: the free US price history lacks most delisted small caps
@@ -148,6 +164,7 @@ def context(fs, bench) -> S.Ctx:
         buy &= r <= cap
         ctx.ok = ctx.ok & (r <= cap * 1.2)
     ctx.extra["buy"] = buy
+    ctx.extra["block"] = fs.raw["punish"].values.astype(bool) if "punish" in fs.raw else None
     ctx.extra["core"] = core_weight(ctx)
     prev = np.vstack([np.zeros((1, buy.shape[1]), bool), buy[:-1]])
     n = prev.sum(axis=1)
@@ -185,9 +202,12 @@ def gate_percentiles(ctx: S.Ctx, V: dict, gates: dict | None = None) -> dict[str
     return out
 
 
-def total(ctx: S.Ctx, G: dict, keys, V: dict | None = None) -> np.ndarray:
-    """Average of the gate percentiles (NaN where the market's essential fact is missing)."""
-    t = S.nanmean_stack([G[k] for k in keys if k in G])
+def total(ctx: S.Ctx, G: dict, keys, V: dict | None = None, once: bool = False) -> np.ndarray:
+    """Average of the gate percentiles, each as often as it counts (NaN where the market's essential fact is missing).
+    once=True: no gate counts more than once."""
+    own = GATES[ctx.market]
+    times = lambda k: min(own[k].weight, 1) if once else own[k].weight
+    t = S.nanmean_stack([G[k] for k in keys if k in G for _ in range(times(k) if k in own else 1)])
     need = NEED.get(ctx.market)
     if need and V is not None:
         t = np.where(np.isfinite(V[need]), t, np.nan) if need in V else np.full_like(t, np.nan)
@@ -199,11 +219,16 @@ def soft(market: str, keys) -> list:
     return [k for k in keys if k in GATES[market] and not GATES[market][k].need]
 
 
-def all_pass(ctx: S.Ctx, G: dict, keys) -> np.ndarray:
-    ok, free = ctx.extra["buy"].copy(), soft(ctx.market, keys)
+def all_pass(ctx: S.Ctx, G: dict, keys, block: bool = True) -> np.ndarray:
+    """Which stocks may be bought. block=False ignores that a stock is under disposition."""
+    ok = ctx.extra["buy"].copy()
+    if block and ctx.extra.get("block") is not None:
+        ok &= ~ctx.extra["block"]
     with np.errstate(all="ignore"):
         for k in keys:
-            ok &= np.isfinite(G[k]) if k in free else G[k] >= PASS
+            g = GATES[ctx.market].get(k)
+            if g is None or g.need:
+                ok &= (G[k] >= (g.floor if g else PASS)) | (~np.isfinite(G[k]) if g and g.free else False)
     return ok
 
 
@@ -216,10 +241,16 @@ def slippage(ctx: S.Ctx) -> np.ndarray | None:
 
 
 # ---------------------------------------------------------------- what following the rule earned
-def phases(market: str, freq: str) -> list:
-    """Three sets of adjustment days; results are averaged so that no lucky calendar decides them."""
-    a = ANCHOR[market]
-    return [("M", x, 0) for x in (a, (a + 9) % 28 + 1, (a + 19) % 28 + 1)] if freq == "M" else [("Q", a, p) for p in (0, 1, 2)]
+def phases(market: str, freq: str, few: bool = False) -> list:
+    """The adjustment days the rule is tried on, the model portfolio's own first. Following the same rule from another day of
+    the month changed the yearly return by up to ten points and the worst fall behind the fund by as much, so one day proves
+    little: every figure is the average of nine, each followed on its own as an investor would. `few`: three of them."""
+    a, q = ANCHOR[market], Q_PHASE[market]
+    if few:
+        return [("M", x, 0) for x in (a, (a + 9) % 28 + 1, (a + 19) % 28 + 1)] if freq == "M" else [("Q", a, (q + p) % 3) for p in (0, 1, 2)]
+    if freq == "M":
+        return [("M", a, 0)] + [("M", d, 0) for d in range(2, 27, 3) if abs(d - a) > 1]
+    return [("Q", a, q)] + [("Q", d, p) for d in (3, 13, 23) for p in (0, 1, 2) if (d, p) != (13, q)]
 
 
 def keep_mask(ctx: S.Ctx, r: np.ndarray, sched: np.ndarray, keep: float = KEEP, exit_: float | None = EXIT) -> np.ndarray:
@@ -236,43 +267,73 @@ def keep_mask(ctx: S.Ctx, r: np.ndarray, sched: np.ndarray, keep: float = KEEP, 
 
 
 def run(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, freq: str, n: int = N, slip=None, keep: float = KEEP, exit_: float | None = EXIT, forced: dict | None = None,
-        core: bool = True):
-    """Simulate the rule on three calendars. Every day is looked at; empty places are filled from the list.
-    `forced`: the published orders of the model portfolio, which is one of the three (see `live`).
-    `core`: hold the market's core stock at index weight (Taiwan); False = the list alone."""
+        core: bool = True, few: bool = False, grow: tuple | None = GROW, kin: float | None = KIN_CAP, bad: np.ndarray | None = None):
+    """Follow the rule from every adjustment day of `phases`. Every session is looked at; empty places are filled from the list.
+    Returns the portfolios (the model portfolio first), their average value and the first day all of them exist.
+    `forced`: the published orders of the model portfolio (see `live`).
+    `core`: hold the market's core stock at index weight (Taiwan); False = the list alone.
+    `bad[t, j]`: a further reason to sell a stock that day and not to buy it."""
     r = S.pct_rank(tot, ctx.ok)
     cw = ctx.extra.get("core") if core else None
+    buy = buy & np.isfinite(tot) if bad is None else buy & np.isfinite(tot) & ~bad
     sims = []
-    model = 0 if freq == "M" else Q_PHASE[ctx.market]
-    for i, (f, a, p) in enumerate(phases(ctx.market, freq)):
+    for i, (f, a, p) in enumerate(phases(ctx.market, freq, few)):
         sched = S.schedule(ctx.cal, f, a, p)
         first = sched[sched >= START]
         if not len(first):
             continue
         days = np.arange(first[0], len(ctx.cal)) if exit_ is not None else first
-        sims.append(S.simulate(ctx, days, buy & np.isfinite(tot), keep_mask(ctx, r, sched, keep, exit_), tot, n, start=int(first[0]),
-                               ind_cap=IND_CAP, slip=slip, forced=forced if i == model else None, core=(*cw, sched) if cw else None))
+        stay = keep_mask(ctx, r, sched, keep, exit_)
+        sims.append(S.simulate(ctx, days, buy, stay if bad is None else stay & ~bad, tot, n, start=int(first[0]), ind_cap=IND_CAP,
+                               slip=slip, forced=None if i else forced, core=(*cw, sched) if cw else None, grow=grow, kin_cap=kin))
     s0 = max(x.start for x in sims)
     nav = np.nanmean([x.nav / x.nav[s0] for x in sims], axis=0)
     return sims, nav, s0
 
 
+KEEP_PERF = ("from", "to", "ann", "ann_b", "ann_ew", "vol", "mdd", "mdd_b", "sharpe", "sharpe_b", "te", "ir", "rdd", "t_b", "t_ew", "win_b", "win_ew", "months")
+
+
 def _short(p: dict | None) -> dict | None:
     if not p:
         return None
-    keep = ("from", "to", "ann", "ann_b", "ann_ew", "vol", "mdd", "mdd_b", "sharpe", "sharpe_b", "te", "ir", "rdd", "t_b", "t_ew", "win_b", "win_ew", "months")
-    return {k: (round(p[k], 4) if isinstance(p[k], float) else p[k]) for k in keep if p.get(k) is not None}
+    return {k: (round(p[k], 4) if isinstance(p[k], float) else p[k]) for k in KEEP_PERF if p.get(k) is not None}
+
+
+def across(ctx, navs: list, lo: int, hi: int) -> dict | None:
+    """The average result of several portfolios that each follow the rule on their own adjustment day, with the lowest and
+    highest yearly return and the longest fall behind the fund among them. Averaging the values first would hide what an
+    investor with one adjustment day goes through."""
+    ps = [q for q in (S.perf(ctx, v, lo, hi) for v in navs) if q]
+    if not ps:
+        return None
+    out = {k: ps[0][k] if isinstance(ps[0].get(k), (str, int)) else float(np.mean([q[k] for q in ps if q.get(k) is not None]))
+           for k in KEEP_PERF if any(q.get(k) is not None for q in ps)}
+    out = _short(out)
+    if len(ps) > 1:
+        out.update({"ann_lo": round(min(q["ann"] for q in ps), 4), "ann_hi": round(max(q["ann"] for q in ps), 4), "days": len(ps)})
+        if all(q.get("rdd") is not None for q in ps):
+            out["rdd_w"] = round(min(q["rdd"] for q in ps), 4)
+    return out
+
+
+def yearly(ctx, navs: list, s0: int) -> list:
+    """Average yearly results of the same portfolios."""
+    ys = [S.by_year(ctx, v, s0) for v in navs]
+    return [{**{k: (round(v, 4) if isinstance(v, float) else v) for k, v in y[0].items()}, "p": round(float(np.mean([z["p"] for z in y])), 4)} for y in zip(*ys)]
 
 
 def result(ctx: S.Ctx, sims: list, nav: np.ndarray, s0: int, split: int, freq: str, detail: bool = True) -> dict:
     T = len(ctx.cal) - 1
-    out = {"full": _short(S.perf(ctx, nav, s0, T)), "is": _short(S.perf(ctx, nav, s0, split - 1)), "oos": _short(S.perf(ctx, nav, max(s0, split), T)),
+    navs = [x.nav for x in sims]
+    out = {"full": across(ctx, navs, s0, T), "is": across(ctx, navs, s0, split - 1), "oos": across(ctx, navs, max(s0, split), T),
            "cost": round(float(np.mean([x.cost for x in sims])), 4), "turnover": round(float(np.mean([x.turnover for x in sims])), 2),
            "n_avg": round(float(np.mean([x.n_avg for x in sims])), 1),
            "invested": round(float(np.mean([x.invested[x.start + 1:].mean() for x in sims])), 3)}
     if not detail:
         return out
-    out["years"] = [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in y.items()} for y in S.by_year(ctx, nav, s0)]
+    out["own"] = across(ctx, navs[:1], s0, T)                       # the model portfolio's own adjustment day
+    out["years"] = yearly(ctx, navs, s0)
     w = np.unique(np.r_[np.arange(s0, T + 1, 5), T])
     b = np.cumprod(1 + np.nan_to_num(ctx.bench))
     e = np.cumprod(1 + ctx.ew)
@@ -351,6 +412,8 @@ def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str) -> dict:
             rk = float(seen[-1]) if len(seen) else None
             row.update({"k": None if rk is None else points(rk), "s": "none" if rk is None else "keep" if rk >= KEEP else
                         "next" if rk >= EXIT or not np.isfinite(ctx.px[t, j]) else "sell"})
+            if j in sim.trims:                                     # grown to more than twice its share: part of it is sold
+                row["to"] = round(sim.trims[j], 4)
             held.append(row)
         elif b >= t - 45:
             row["x"] = str(ctx.cal[b].date())
@@ -371,27 +434,38 @@ def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str) -> dict:
         for h in held:
             if h["c"] not in want:
                 h["s"] = "sell"
+    for h in held:
+        if h["s"] == "sell":
+            h.pop("to", None)
     return out
 
 
 def buy_list(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, n: int = N) -> list[int]:
     """What the rule would buy if today were the first adjustment day of a new portfolio."""
+    return pick(ctx, tot, buy, n)[0]
+
+
+def pick(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, n: int = N) -> tuple[list[int], dict]:
+    """The list, and the stocks with a higher total than the last one on it that were left out: {column: "ind" | "kin"}."""
     t = len(ctx.cal) - 1
     cand = np.flatnonzero(buy[t] & np.isfinite(tot[t]))
     if ctx.extra.get("core"):
         cand = cand[cand != ctx.extra["core"][0]]          # held anyway, at index weight
     cand = cand[np.argsort(-tot[t, cand], kind="stable")]
-    cap, cnt, out = int(np.ceil(IND_CAP * n)), {}, []
+    cap, alike, cnt, out, left = int(np.ceil(IND_CAP * n)), max(2, round(KIN_CAP * n)), {}, [], {}
     for j in cand:
         g = int(ctx.ind[j])
-        if g >= 0:
-            if cnt.get(g, 0) >= cap:
-                continue
-            cnt[g] = cnt.get(g, 0) + 1
+        if g >= 0 and cnt.get(g, 0) >= cap:
+            left[int(j)] = "ind"
+            continue
+        if S.kin(ctx, t, int(j), out) >= alike:
+            left[int(j)] = "kin"
+            continue
+        cnt[g] = cnt.get(g, 0) + 1
         out.append(int(j))
         if len(out) >= n:
             break
-    return out
+    return out, left
 
 
 def compute(fs, bench: pd.Series | None, orders: dict | None = None) -> dict | None:
@@ -411,14 +485,21 @@ def compute(fs, bench: pd.Series | None, orders: dict | None = None) -> dict | N
         buy = all_pass(ctx, G, keys)
         r = S.pct_rank(tot, ctx.ok)
         v = {"name": vname, "gates": list(keys), "total": tot, "rank": r, "pass": buy, "n_pass": int((buy[t] & np.isfinite(tot[t])).sum()),
-             "list": {n: buy_list(ctx, tot, buy, n) for n in SIZES}, "perf": {}, "book": {}, "target": {}, "nav": {}}
+             "list": {}, "left": {}, "perf": {}, "book": {}, "target": {}, "nav": {}}
+        for n in SIZES:
+            v["list"][n], v["left"][n] = pick(ctx, tot, buy, n)
+            if ctx.extra["block"] is not None and v["list"][n]:           # good enough, but under disposition
+                low = min(tot[t, j] for j in v["list"][n])
+                with np.errstate(all="ignore"):
+                    v["left"][n].update({int(j): "block" for j in np.flatnonzero(ctx.extra["block"][t] & all_pass(ctx, G, keys, block=False)[t] & (tot[t] >= low))})
         for freq in ("M", "Q"):
             for n in SIZES:                      # everything below is stored under e.g. "M20": monthly, 20 stocks
                 key = f"{freq}{n}"
                 sims, nav, s0 = run(ctx, tot, buy, freq, n, slip=slip, forced=live.forced(ctx, (orders or {}).get((vk, key))))
                 v["perf"][key] = result(ctx, sims, nav, s0, split, freq)
-                v["nav"][key] = np.where(np.arange(len(nav)) >= s0, nav, np.nan)
-                sim = sims[0 if freq == "M" else Q_PHASE[fs.market]]
+                for i, x in enumerate(sims):             # the value from every adjustment day, for the three-market portfolio
+                    v["nav"][f"{key}|{i}"] = np.where(np.arange(len(nav)) >= s0, x.nav, np.nan)
+                sim = sims[0]
                 v["book"][key] = {**book(ctx, sim, tot, freq), "live": live.model_return(ctx, sim)}
                 v["target"][key] = [str(ctx.codes[j]) for j in sim.holdings.get(t, [])]
         out["versions"][vk] = v

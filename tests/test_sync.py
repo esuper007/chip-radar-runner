@@ -9,9 +9,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 import sync  # noqa: E402
 
 
-def make(out, asof="2026-12-23", total=30, today=False, sell="keep", nxt="2027-01-11", core=None):
+def make(out, asof="2026-12-23", total=30, today=False, sell="keep", nxt="2027-01-11", core=None, trim=None):
     rule = {"keep": 15, "exit": 60, "pass": 50, "core": {"c": "8", "n": "丁"} if core else None}
     book = {"held": [{"c": "1", "n": "甲", "s": sell}], "buys": [{"c": "2", "n": "乙"}] if sell == "sell" else [], "next": nxt, "today": today}
+    if trim:
+        book["held"][0] |= {"w": 0.123, "to": trim}
     if core:
         book["core"] = {"c": "8", "n": "丁", "w": 0.55, "k": 0.6, "do": core}
     for m in sync.MARKETS:
@@ -19,7 +21,7 @@ def make(out, asof="2026-12-23", total=30, today=False, sell="keep", nxt="2027-0
         d.mkdir(parents=True, exist_ok=True)
         s = {"asof": asof, "alerts": {"data": []}}
         if m == "tw":
-            s |= {"rule": rule, "gates": {"big": {"name": "籌碼在集中"}}, "v": {"rev": {"gates": ["big"], "book": {"M20": book, "Q20": book}}}}
+            s |= {"rule": rule, "gates": {"big": {"name": "籌碼在集中"}}, "v": {"rev": {"gates": ["big"], "book": {"M10": book, "Q10": book}}}}
             (d / "screen.js").write_text(json.dumps({"rows": [{"c": c, "n": n, "k": {"rev": [total]}, "g": {"big": 20}} for c, n in (("9", "丙"), ("8", "丁"))]}))
         (d / "summary.js").write_text(json.dumps(s))
 
@@ -63,6 +65,11 @@ def test_trades_and_the_coming_adjustment_day(run):
     assert "2027-01-11 是調整日" in text
     text, _ = run(st, total=90, asof="2027-01-09")
     assert text.strip() == "沒有新提醒"
+
+
+def test_a_position_that_grew_too_big(run):
+    text, _ = run(total=90, trim=0.08)
+    assert "模型下一個交易日收盤減碼：甲 1 從 12.3% 減到 8.0%" in text and "賣 甲" not in text
 
 
 def test_the_stock_at_index_weight(run):

@@ -7,6 +7,9 @@ brought back to the split if a market is off by more than 5 points of the whole 
 gives the same result). The comparison is the same split in the three funds. A bad year of one market's list is usually not
 a bad year of the others' (their results against their own funds hardly move together), so the whole falls much less behind.
 
+Every figure is the average of nine portfolios that each adjust on another day of the month (`gates.phases`); the first of
+them is the one the page follows.
+
 Input: nav.json of every market (written by `build`) and walk_nav.json (written by `study`). Uses nothing else, so it is
 simply recomputed on whatever is in the folder whenever a market publishes (scripts/publish_dist.sh).
 """
@@ -34,7 +37,7 @@ SUB_BROKER = {"tw": 0.0, "us": 0.002, "cn": 0.004}
 
 
 def series(folder: Path, name: str = "nav.json") -> dict | None:
-    """{market: DataFrame of daily values, columns = versions + "b"}, all in local currency."""
+    """{market: DataFrame of daily values, columns = versions, each as "...|<adjustment day>", and "b"}, in local currency."""
     out = {}
     for m in MARKETS:
         p = folder / m / name
@@ -92,20 +95,20 @@ def combine(cal: pd.DatetimeIndex, values: dict, split: tuple, cost: bool = True
     return out
 
 
-def result(cal: pd.DatetimeIndex, nav: np.ndarray, fund: np.ndarray, detail: bool = True) -> dict:
+def result(cal: pd.DatetimeIndex, navs: list, fund: np.ndarray, detail: bool = True) -> dict:
+    """`navs`: the portfolio's value for every adjustment day, the page's own first."""
     r = np.r_[0.0, fund[1:] / fund[:-1] - 1]
     ctx = SimpleNamespace(cal=cal, bench=r, ew=r)
     T, sp = len(cal) - 1, int(cal.searchsorted(pd.Timestamp(G.OOS_FROM)))
-
-    def short(p):
-        p = G._short(p) or {}
-        return {k: v for k, v in p.items() if not k.endswith("_ew")}
-    out = {"full": short(S.perf(ctx, nav, 0, T))}
+    short = lambda vs, lo, hi: {k: v for k, v in (G.across(ctx, vs, lo, hi) or {}).items() if not k.endswith("_ew")}
+    out = {"full": short(navs, 0, T)}
     if not detail:
         return out
     if sp > 60:
-        out.update({"is": short(S.perf(ctx, nav, 0, sp - 1)), "oos": short(S.perf(ctx, nav, sp, T))})
-    out["years"] = [{"y": y["y"], "p": round(y["p"], 4), "b": round(y["b"], 4)} for y in S.by_year(ctx, nav, 0)]
+        out.update({"is": short(navs, 0, sp - 1), "oos": short(navs, sp, T)})
+    out["own"] = short(navs[:1], 0, T)
+    out["years"] = [{"y": y["y"], "p": y["p"], "b": y["b"]} for y in G.yearly(ctx, navs, 0)]
+    nav = np.mean(navs, axis=0)
     w = np.unique(np.r_[np.arange(0, T + 1, 5), T])
     out["curve"] = {"d": [str(cal[i].date()) for i in w], "p": [round(float(nav[i]), 3) for i in w], "b": [round(float(fund[i]), 3) for i in w]}
     return out
@@ -120,21 +123,24 @@ def compute(folder: Path) -> dict | None:
     turn = {m: json.loads((folder / m / "nav.json").read_text())["turnover"] for m in MARKETS}
     fund = {s: combine(cal, {m: x[m]["b"].values for m in MARKETS}, w, cost=False) for s, w in SPLITS.items()}
     vers = {m: list(G.VERSIONS[m]) for m in MARKETS}
+    many = lambda y, m, k: [y[m][c].values for c in y[m] if c.rsplit("|", 1)[0] == k]            # one per adjustment day
+    both = lambda c, vs, w, **kw: [combine(c, dict(zip(MARKETS, q)), w, **kw) for q in zip(*(vs[m] for m in MARKETS))]
     keys = [f"{f}{n}" for f in ("M", "Q") for n in G.SIZES]
     out = {"asof": {m: str(parts[m].index[-1].date()) for m in MARKETS}, "to": str(cal[-1].date()), "splits": {s: dict(zip(MARKETS, w)) for s, w in SPLITS.items()},
            "fx": None if fx is None else {"d": str(fx.index[-1].date()), **{c: round(float(fx[c].iloc[-1]), 4) for c in fx}}, "band": round(BAND * 100), "fx_cost": FX_COST, "sub_broker": SUB_BROKER, "v": {}, "one": {}}
     for vk in vers["tw"]:                                   # the other markets have one version
         ver = {"tw": vk, "us": vers["us"][0], "cn": vers["cn"][0]}
         for k in keys:
-            nav = {m: x[m][f"{ver[m]}|{k}"].values for m in MARKETS}
+            nav = {m: many(x, m, f"{ver[m]}|{k}") for m in MARKETS}
             out["one"][f"{vk}|{k}"] = {m: result(cal, nav[m], x[m]["b"].values, detail=False)["full"] for m in MARKETS}
             for s, w in SPLITS.items():
                 now: dict = {}
-                r = {**result(cal, combine(cal, nav, w, state=now), fund[s]), "now": now}
+                combine(cal, {m: nav[m][0] for m in MARKETS}, w, state=now)
+                r = {**result(cal, both(cal, nav, w), fund[s]), "now": now}
                 r["more_cost"] = round(sum(a * 2 * turn[m][f"{ver[m]}|{k}"] * SUB_BROKER[m] for a, m in zip(w, MARKETS)), 4)
                 out["v"][f"{vk}|{k}|{s}"] = r
     # how much the three lists' results against their own fund move together (monthly)
-    ex = pd.DataFrame({m: pd.Series(x[m][f"{vers[m][0]}|M{G.N}"].values / x[m]["b"].values, index=cal).resample("ME").last().pct_change() for m in MARKETS}).dropna()
+    ex = pd.DataFrame({m: pd.Series(np.mean(many(x, m, f"{vers[m][0]}|M{G.N}"), axis=0) / x[m]["b"].values, index=cal).resample("ME").last().pct_change() for m in MARKETS}).dropna()
     c = ex.corr()
     out["corr"] = {f"{a}-{b}": round(float(c.loc[a, b]), 2) for a, b in (("tw", "us"), ("tw", "cn"), ("us", "cn"))}
     walked = series(folder, "walk_nav.json")
@@ -144,8 +150,8 @@ def compute(folder: Path) -> dict | None:
         out["walk"] = {"from": str(wc[1].date()), "v": {}}
         for vk in vers["tw"]:
             col = lambda m, q: f"{vk if m == 'tw' else vers[m][0]}|{q}"
-            if all(col(m, q) in y[m] for m in MARKETS for q in ("sharpe", "ann")):
-                out["walk"]["v"][vk] = {s: {q: result(wc, combine(wc, {m: y[m][col(m, q)].values for m in MARKETS}, w), ref[s], detail=False)["full"]
+            if all(many(y, m, col(m, q)) for m in MARKETS for q in ("sharpe", "ann")):
+                out["walk"]["v"][vk] = {s: {q: result(wc, both(wc, {m: many(y, m, col(m, q)) for m in MARKETS}, w), ref[s], detail=False)["full"]
                                             for q in ("sharpe", "ann")} for s, w in SPLITS.items()}
     return out
 

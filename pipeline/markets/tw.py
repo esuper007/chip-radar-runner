@@ -702,6 +702,50 @@ def fetch_exright(start: dt.date, end: dt.date) -> pd.DataFrame:
     return df
 
 
+# ---------------------------------------------------------------- 處置有價證券
+def fetch_punish(start: dt.date, end: dt.date) -> pd.DataFrame:
+    """Stocks put under disposition by either exchange, by the day of the announcement: from `start` to `end` they are only
+    matched every few minutes and the money has to be paid in advance."""
+    rows = []
+    for mkt, url, f, i in (("TWSE", f"{TWSE}/announcement/punish", "%Y%m%d", 6), ("TPEx", f"{TPEX}/bulletin/disposal", "%Y/%m/%d", 5)):
+        j = http_json(url, {"startDate": start.strftime(f), "endDate": end.strftime(f), "response": "json"}, retries=3) or {}
+        t = (j.get("tables") or [j])[0]
+        log_fields_once(f"punish-{mkt}", t.get("fields") or [])
+        for r in t.get("data") or []:
+            days = re.findall(r"(\d{2,3})/(\d{1,2})/(\d{1,2})", f"{r[1]} {r[i]}")
+            if len(days) >= 3:                       # announced, first day, last day
+                a, b, c = (dt.date(int(y) + 1911, int(m), int(d)) for y, m, d in days[:3])
+                rows.append(dict(date=a, code=str(r[2]).strip(), start=pd.Timestamp(b), end=pd.Timestamp(c), mkt=mkt))
+    df = pd.DataFrame(rows)
+    return df if df.empty else df[df["code"].str.match(STOCK_RE)]
+
+
+def update_punish(store: Store) -> None:
+    """The last two months every day; everything since the autumn of 2013 the first time."""
+    have, today = store.load("punish"), dt.date.today()
+    whole = have.empty or pd.to_datetime(have["date"]).min() > pd.Timestamp("2014-03-01")
+    a, parts = dt.date(2013, 10, 1) if whole else today - dt.timedelta(days=60), []
+    while a <= today:
+        b = min(today, a + dt.timedelta(days=89))
+        parts.append(fetch_punish(a, b))
+        a = b + dt.timedelta(days=1)
+    df = pd.concat(parts, ignore_index=True)
+    store.append("punish", df)
+    log.info("disposition list: %d rows read", len(df))
+
+
+def under_disposition(df: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> pd.DataFrame:
+    """True on the days on whose evening it was known that the stock is under disposition in the next session."""
+    out = np.zeros((len(cal), len(codes)), bool)
+    if not df.empty:
+        col = codes.get_indexer(df["code"].astype(str))
+        first, last = cal.searchsorted(pd.to_datetime(df["date"])), cal.searchsorted(pd.to_datetime(df["end"]))
+        for j, a, b in zip(col, first, last):
+            if j >= 0:
+                out[a:b, j] = True
+    return pd.DataFrame(out, index=cal, columns=codes)
+
+
 # ---------------------------------------------------------------- universe
 def fetch_universe() -> pd.DataFrame:
     rows = []
@@ -873,6 +917,10 @@ def update_weekly_monthly(store: Store) -> None:
         store.append("exright", fetch_exright(today - dt.timedelta(days=20), today))
     except Exception as e:
         log.error("exright failed: %s", e)
+    try:
+        update_punish(store)
+    except Exception as e:
+        log.error("disposition list failed: %s", e)
     try:
         store.append("tdcc", fetch_tdcc())
     except Exception as e:
@@ -1053,6 +1101,7 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     fs_.raw = trading_context(px, vol, close)
     fs_.raw["mcap"] = (close * sh).astype("float32")
     fs_.raw["trust_amt"] = (tr * close).astype("float32")           # 投信當日買賣超金額
+    fs_.raw["punish"] = under_disposition(store.load("punish"), cal, codes)
     return fs_
 
 
@@ -1172,7 +1221,7 @@ def backfill_day(store: Store, d: dt.date) -> dict:
         except Exception as e:
             log.warning("exright %s: %s", first, e)
     return res
-FRESHNESS_DATASETS = ["quote", "inst", "margin", "sbl", "qfii", "revenue", "daytrade", "tdcc", "insider", "exright", "tpex_ref"]
+FRESHNESS_DATASETS = ["quote", "inst", "margin", "sbl", "qfii", "revenue", "daytrade", "tdcc", "punish", "insider", "exright", "tpex_ref"]
 
 
 SOURCES = {
@@ -1185,6 +1234,7 @@ SOURCES = {
     "revenue": ("公開資訊觀測站 每月營業收入", True),
     "daytrade": ("證交所 TWTB4U 當日沖銷", True),
     "tdcc": ("集保結算所 股權分散表（開放資料 1-5）", True),
+    "punish": ("證交所／櫃買中心 處置有價證券公告", True),
     "insider": ("證交所／櫃買中心 OpenAPI 董監持股與質押（公開資訊觀測站）", True),
     "exright": ("證交所 TWT49U 除權除息計算結果", True),
     "tpex_ref": ("櫃買中心每日收盤行情的「次日參考價」（上櫃除權息、減資調整）", True),
