@@ -20,20 +20,20 @@ DATASET_NAMES = {
     "tpex_ref": "櫃買參考價", "shortvol": "放空量", "si": "空單餘額", "activist": "13D/13G", "ftd": "交割失敗",
     "f13": "13F 機構持股", "revenue": "月營收", "short_pos": "空賣餘額報告", "mtall": "信用殘高", "invtype": "投資部門別",
     "southbound": "港股通持股", "shortsell": "沽空成交", "shortpos": "淡倉申報", "north": "陸股通持股",
-    "lhb": "龍虎榜", "gdhs": "股東戶數", "ggcg": "增減持",
+    "lhb": "龍虎榜", "gdhs": "股東戶數", "ggcg": "增減持", "punish": "處置股",
 }
 
 
 # Event-type data: the number of rows per day varies naturally, so "thin days" are not errors.
-EVENT_DATASETS = {"lhb", "ggcg", "gdhs", "activist", "exright", "ftd", "f13", "insider13", "revenue",
+EVENT_DATASETS = {"lhb", "ggcg", "gdhs", "activist", "exright", "ftd", "f13", "insider13", "revenue", "punish",
                   "tdcc"}     # tdcc: past weeks are being filled a few stocks at a time, so row counts vary
 # Data published with a known delay (calendar days); judged by staleness instead of missing days.
 EXPECTED_LAG = {"ftd": 35, "f13": 150, "revenue": 45, "si": 28, "tdcc": 10, "shortpos": 16, "short_pos": 10,
-                "gdhs": 100, "invtype": 14, "insider": 85, "mtall": 4, "margin_cn": 3}
+                "gdhs": 100, "invtype": 14, "insider": 85, "mtall": 4, "margin_cn": 3, "punish": 14}
 
 
 # datasets the rule itself needs: only problems with these are worth a notification
-CORE = {"tw": {"quote", "tdcc", "margin", "sbl", "revenue"}, "us": {"price", "f13"}, "cn": {"price", "gdhs"}}
+CORE = {"tw": {"quote", "tdcc", "margin", "sbl", "revenue", "inst", "punish"}, "us": {"price", "f13"}, "cn": {"price", "gdhs", "margin"}}
 
 
 def completeness(store: Store, datasets: list[str], calendar: pd.DatetimeIndex, lookback: int = 60) -> list[dict]:

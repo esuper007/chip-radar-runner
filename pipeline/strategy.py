@@ -38,6 +38,8 @@ MIN_AGE = 250                                   # trading days of history before
 
 
 CORE_BAND = 0.02                                # the index-weight holding is only traded when it is off by more than this
+KIN_CORR, KIN_DAYS = 0.3, 120                   # two stocks belong to one theme when their daily returns beyond the average market
+                                                # moved together over the last half year (correlation above this)
 
 
 # ---------------------------------------------------------------- helpers
@@ -143,13 +145,27 @@ class Sim:
     holdings: dict                     # signal day -> columns held after that adjustment
     n_avg: float
     weight: np.ndarray = None          # share of the portfolio in every column on the last day
+    trims: dict = field(default_factory=dict)      # column -> share it is cut back to at the next close (decided on the last day)
+
+
+def kin(ctx: Ctx, t: int, j: int, own: list) -> int:
+    """How many of the stocks `own` belong to the same theme as j on day t. Official industry codes split one theme (AI servers,
+    memory, power equipment ...) into many industries, so what counts is whether the stocks really move together."""
+    if not own:
+        return 0
+    if "beyond" not in ctx.extra:
+        ctx.extra["beyond"] = np.nan_to_num(ctx.ret - ctx.ew[:, None]).astype("float32")
+    x = ctx.extra["beyond"][max(0, t - KIN_DAYS + 1):t + 1]
+    a, b = x[:, j] - x[:, j].mean(), x[:, own] - x[:, own].mean(axis=0)
+    d = np.sqrt((a @ a) * (b * b).sum(axis=0))
+    return int((np.where(d > 0, a @ b / np.maximum(d, 1e-12), 0) > KIN_CORR).sum())
 
 
 def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray, score: np.ndarray, n: int,
              start: int = 0, costs: tuple | None = None, ind_cap: float | None = None,
              stop: np.ndarray | None = None, value_weight: np.ndarray | None = None,
              exposure: np.ndarray | None = None, slip: np.ndarray | None = None, forced: dict | None = None,
-             core: tuple | None = None) -> Sim:
+             core: tuple | None = None, grow: tuple | None = None, kin_cap: float | None = None) -> Sim:
     """Equal slots of 1/n. On each signal day: sell what fails `keep`, then fill empty slots with the best `score`
     among `can_buy`. Orders execute at the close of the next session; what cannot trade that day (halted, locked at the
     daily limit) is not executed. A kept position is left alone (no trimming),
@@ -158,7 +174,9 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
     slippage with a bigger one for thinly traded stocks. `forced` {signal day: columns to hold, None = change nothing}
     replaces the decision of days whose orders were already published: later corrections of old data must not change them.
     `core` = (column, target weight per day, adjustment days): one stock that is always held at that weight and is not one of
-    the n; the slots share the rest. On an adjustment day it is bought or trimmed back when it is off by more than CORE_BAND."""
+    the n; the slots share the rest. On an adjustment day it is bought or trimmed back when it is off by more than CORE_BAND.
+    `grow` = (a, b): a position that has grown to more than a slots is cut back to b slots at the next close, on any day.
+    `kin_cap`: at most this share of the n may come from one theme (see `kin`)."""
     T, N = ctx.px.shape
     cb0, cs0 = costs or COSTS[ctx.market]
     pos = np.zeros(N)
@@ -169,7 +187,8 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
     traded_value = cost_paid = 0.0
     trades, holds, counts = [], {}, []
     sig = {int(s) for s in sched if s >= start}
-    pending = None
+    pending, trims = None, {}
+    slot = lambda t: (1.0 - (cw[t] if core else 0.0)) / n
     first = min(sig) if sig else T
     lim = LIMIT_UP.get(ctx.market)
     traded = np.isfinite(ctx.px)
@@ -223,6 +242,9 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
             for j in [j for j in np.flatnonzero(pos) if j not in want and j != cj and sellable(j, t)]:
                 sell(j, t)
             total = cash + pos.sum()
+            for j, most in trims.items():
+                if pos[j] > most * total and sellable(j, t):
+                    sell(j, t, pos[j] - most * total)
             if k is not None and pos[cj] > (k + CORE_BAND) * total and sellable(cj, t):
                 sell(cj, t, pos[cj] - k * total)
             for j in [j for j in want if pos[j] == 0]:
@@ -247,24 +269,29 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
             cand = cand[np.argsort(-score[t, cand], kind="stable")]
             pick = []
             cap = int(np.ceil(ind_cap * n)) if ind_cap else None
+            alike = max(2, round(kin_cap * n)) if kin_cap else None
             cnt = np.bincount(ctx.ind[held][ctx.ind[held] >= 0], minlength=ctx.ind.max() + 2) if cap else None
             for j in cand:
                 if len(pick) >= slots:
                     break
                 g = ctx.ind[j]
+                if cap and g >= 0 and cnt[g] >= cap:
+                    continue
+                if alike and kin(ctx, t, int(j), held + pick) >= alike:
+                    continue
                 if cap and g >= 0:
-                    if cnt[g] >= cap:
-                        continue
                     cnt[g] += 1
-                pick.append(j)
+                pick.append(int(j))
             sel = held + pick
             if value_weight is not None and sel:
                 w = np.nan_to_num(value_weight[t, sel])
                 w = w / w.sum() if w.sum() > 0 else np.full(len(sel), 1 / len(sel))
                 want = dict(zip(sel, w))
             else:
-                want = {j: (1.0 - (cw[t] if core else 0.0)) / n for j in sel}
+                want = {j: slot(t) for j in sel}
             pending = (want, 1.0 if exposure is None else float(exposure[t]), float(cw[t]) if t in cdays and not (fixed and forced[t] is None) else None)
+            whole = cash + pos.sum()
+            trims = {int(j): grow[1] * slot(t) for j in held if pos[j] > grow[0] * slot(t) * whole} if grow else {}
             holds[t] = list(map(int, sel))
             counts.append(len(sel))
     for j, e in entry.items():
@@ -272,7 +299,7 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
     yrs = years(ctx.cal, min(first, T - 1), T - 1)
     avg = np.nanmean(nav) if np.isfinite(nav).any() else 1.0
     return Sim(nav, first, inv, traded_value / 2 / avg / yrs, cost_paid / avg / yrs, trades, holds,
-               float(np.mean(counts)) if counts else 0.0, pos / nav[-1] if np.isfinite(nav[-1]) else pos)
+               float(np.mean(counts)) if counts else 0.0, pos / nav[-1] if np.isfinite(nav[-1]) else pos, trims if T - 1 in sig else {})
 
 
 # ---------------------------------------------------------------- performance

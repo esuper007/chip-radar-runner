@@ -16,7 +16,7 @@ import pandas as pd
 
 from . import gates as G
 from .factors import FactorSet
-from .strategy import CORE_BAND, pct_rank
+from .strategy import CORE_BAND, KIN_CORR, KIN_DAYS, pct_rank
 
 DIST = Path("dist")
 SHARDS = 8
@@ -28,11 +28,11 @@ REFERENCE = {
            ("foreign_ratio_chg_60", "外資持股比率 60 日變化", "百分點", 2, 1),
            ("margin_use", "融資使用率", "%", 1, 1), ("margin_chg_20", "融資餘額 20 日變化", "%", 1, 1), ("daytrade_ratio_20", "當沖占成交量", "%", 1, 1),
            ("sbl_ratio", "借券賣出餘額占股本", "%", 2, 1), ("big400_pct", "400 張以上大戶持股", "%", 1, 1), ("big400_chg_4w", "400 張以上大戶持股 4 週變化", "百分點", 2, 1),
-           ("big1000_chg_13w", "千張大戶持股一季變化", "百分點", 2, 1), ("holders_chg_13w", "股東人數一季變化", "%", 1, 1), ("insider_pledge_ratio", "董監質押比率", "%", 1, 1)],
+           ("big1000_chg_13w", "千張大戶持股一季變化", "百分點", 2, 1), ("insider_pledge_ratio", "董監質押比率", "%", 1, 1)],
     "us": [("inst_own_pct", "13F 機構持股", "%", 1, 1), ("short_interest_pct", "空單占流通股數", "%", 1, 1), ("short_interest_dtc", "空單回補天數", "天", 1, 1),
            ("short_vol_ratio_20", "放空量占成交量", "%", 1, 1), ("ftd_pct_20", "交割失敗占股本", "%", 3, 1), ("insider_buyers_90", "90 日內買進的內部人", "人", 0, 1),
            ("insider_net_buy_90", "內部人 90 日淨買", "", 2, 1)],
-    "cn": [("margin_chg_20", "融資餘額 20 日變化", "%", 1, 1), ("margin_amt_ratio", "融資餘額是日均成交額的幾倍", "倍", 1, 1), ("short_qty_chg_20", "融券餘量 20 日變化", "%", 0, 1),
+    "cn": [("margin_amt_ratio", "融資餘額是日均成交額的幾倍", "倍", 1, 1), ("short_qty_chg_20", "融券餘量 20 日變化", "%", 0, 1),
            ("north_pct", "陸股通持股", "%", 2, 1), ("lhb_inst_60", "龍虎榜機構 60 日淨買（日均成交額的倍數）", "倍", 2, 1),
            ("insider_net_chg", "大股東與董監半年增減持", "%", 2, 1), ("short_dtc", "融券回補天數", "天", 2, 1)],
     "hk": [("south_pct", "港股通（南向）持股", "%", 2, 1), ("south_chg_5", "南向持股 5 日變化", "百分點", 2, 1), ("south_chg_20", "南向持股 20 日變化", "百分點", 2, 1),
@@ -127,6 +127,7 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
             seen.add(i.key)
             uniq.append(i)
     pos = {c: j for j, c in enumerate(fs.codes)}
+    block = res["ctx"].extra.get("block") if res else None
     rows = []
     for c in fs.codes:
         j = pos[c]
@@ -140,6 +141,8 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
             row["g"] = {k: _pct(res["G"][k][T, j]) for k in gates if k in res["G"]}
             row["k"] = {vk: [_pct(v["rank"][T - b, j]) if T >= b else None for b in (0, 1, 5, 20)] for vk, v in res["versions"].items()}
             row["v"] = {i.key: _r(float(res["V"][i.key][T, j]) * i.scale, i.nd) for i in uniq if i.key in res["V"]}
+            if block is not None and block[T, j]:
+                row["b"] = 1                                 # under disposition in the next session
         row["f"] = {k: _r(refv[k][j] * sc, nd) for k, _, _, nd, sc in ref}
         row["p"] = {k: _pct(refp[k][j]) for k, *_ in ref}
         rows.append(row)
@@ -186,17 +189,18 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
                "charts": [{"k": n, "label": CHART_LABELS[n][0], "unit": CHART_LABELS[n][1]} for n in names]}
     if res:
         core = res["ctx"].extra.get("core")
-        summary["rule"] = {"n": G.N, "sizes": list(G.SIZES), "keep": round((1 - G.KEEP) * 100), "exit": round((1 - G.EXIT) * 100), "pass": round(G.PASS * 100), "cap": round(G.IND_CAP * 100) if (res["ctx"].ind >= 0).any() else None,      # no industry data, no cap
+        summary["rule"] = {"n": G.N, "sizes": list(G.SIZES), "keep": round((1 - G.KEEP) * 100), "exit": round((1 - G.EXIT) * 100), "pass": round(G.PASS * 100), "grow": list(G.GROW), "kin": {"cap": round(G.KIN_CAP * 100), "corr": KIN_CORR, "days": KIN_DAYS}, "days": [p[1] for p in G.phases(mk, "M")], "cap": round(G.IND_CAP * 100) if (res["ctx"].ind >= 0).any() else None,      # no industry data, no cap
                            "core": {"c": str(fs.codes[core[0]]), "n": _s(fs.meta["name"].get(fs.codes[core[0]])), "w": round(float(core[1][T]), 4), "band": round(CORE_BAND * 100)} if core else None,
                            "anchor": G.ANCHOR[mk], "cost": [round(x, 5) for x in _costs(mk)], "min_value": _min_value(mk), "top": G.TOP_CAP.get(mk), "oos_from": G.OOS_FROM,
                            "bench": _bench(mk)}
-        summary["gates"] = {k: {"name": g.name, "ask": g.ask, "need": g.need, "gap": g.gap, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": i.why} for i in g.inputs
+        summary["gates"] = {k: {"name": g.name, "ask": g.ask, "need": g.need, "gap": g.gap, "weight": g.weight, "floor": round(g.floor * 100), "free": g.free, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": i.why} for i in g.inputs
                                                                           if i.key in res["V"]]} for k, g in gates.items() if k in res["G"]}
         summary["v"] = {}
         for vk, v in res["versions"].items():
             r = v["rank"][T]
             bad = [j for j in np.argsort(np.where(np.isfinite(r), r, 9)) if np.isfinite(r[j])][:20]
             summary["v"][vk] = {"name": v["name"], "note": G.VERSION_NOTES.get(mk, {}).get(vk), "gates": v["gates"], "n_pass": v["n_pass"], "list": {str(n): [str(fs.codes[j]) for j in js] for n, js in v["list"].items()},
+                                "left": {str(n): [[str(fs.codes[j]), why] for j, why in x.items()] for n, x in v["left"].items()},
                                 "names": {str(fs.codes[j]): _s(fs.meta["name"].get(fs.codes[j])) for js in v["list"].values() for j in js},
                                 "avoid": [str(fs.codes[j]) for j in bad], "perf": v["perf"], "book": v["book"]}
         summary["study"] = study or {}

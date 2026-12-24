@@ -13,6 +13,8 @@ Everything is measured after costs, with orders at the close of the session afte
 from __future__ import annotations
 
 import itertools
+import multiprocessing as mp
+import os
 
 import numpy as np
 import pandas as pd
@@ -121,61 +123,64 @@ def facts_table(ctx: S.Ctx, V: dict, split: int, h: int = 60) -> list[dict]:
 
 # ---------------------------------------------------------------- other ways of doing it
 def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
-    R, px = ctx.fs.raw, np.where(np.isfinite(ctx.px), ctx.px, np.nan)
+    R, px, own = ctx.fs.raw, np.where(np.isfinite(ctx.px), ctx.px, np.nan), G.GATES[ctx.market]
     tot, buy = G.total(ctx, Gp, keys, V), G.all_pass(ctx, Gp, keys)
     rows: list = []
 
-    def add(name, why, sims, nav, s0):
-        p = _perf(ctx, sims, nav, s0, split, "M")
-        rows.append({"name": name, "why": why, "cost": p["cost"], **{k: (p["full"] or {}).get(k) for k in ("ann", "mdd", "sharpe", "ir", "rdd")},
-                     "oos": (p["oos"] or {}).get("ann")})
+    def add(name, why, sims, navs=None):
+        navs, s0, T = navs or [x.nav for x in sims], max(x.start for x in sims), len(ctx.cal) - 1
+        full, oos = G.across(ctx, navs, s0, T) or {}, G.across(ctx, navs, max(s0, split), T) or {}
+        rows.append({"name": name, "why": why, "cost": round(float(np.mean([x.cost for x in sims])), 4), **{k: full.get(k) for k in ("ann", "mdd", "sharpe", "ir", "rdd")}, "oos": oos.get("ann")})
 
     def go(name, why, tot_=tot, buy_=buy, **kw):
-        sims, nav, s0 = G.run(ctx, tot_, buy_, "M", slip=slip, **kw)
-        add(name, why, sims, nav, s0)
-        return nav, s0, sims
-    nav, s0, sims = go("現在的規則", "")
+        sims, _, s0 = G.run(ctx, tot_, buy_, "M", slip=slip, **kw)
+        add(name, why, sims)
+        return sims, s0
+    sims, s0 = go("現在的規則", "")
     fund = BENCH[ctx.market][2]
     if ctx.extra.get("core"):
         nm = ctx.fs.meta["name"].get(ctx.codes[ctx.extra["core"][0]], "")
         go(f"不另外放{nm}，{G.N} 檔平均分", f"{fund}有一半以上是{nm}，這樣做等於重押它會輸給大盤", core=False)
+    go("漲很多的股票不減碼", "少數大漲的股票占比會愈來愈大，一反轉就拖累全部。台股最慘的一次落後就是這樣來的", grow=None)
+    go("不限制同一個題材", "官方產業分類常把同一個題材拆成好幾個產業，只限制產業擋不住", kin=None)
+    if ctx.extra.get("block") is not None:
+        go("處置中的股票也買", "處置期間每隔幾分鐘才撮合一次，還要先付款。回測可以成交，實際很難照價買到", buy_=G.all_pass(ctx, Gp, keys, block=False))
+    if any(own[k].weight > 1 for k in keys):
+        go("籌碼分數不加倍", "籌碼和股價在總分裡各占一半", tot_=G.total(ctx, Gp, keys, V, once=True))
+    score = [k for k in keys if not own[k].need and k != "calm"]
+    if score:
+        rest = [k for k in keys if k not in score]
+        go("排名不看" + "和".join(own[k].name for k in score), "只用要過的關卡排名", tot_=G.total(ctx, Gp, rest, V))
+    for k in keys:
+        if own[k].weight == 0:
+            go(f"不管「{own[k].name}」", "拿掉這個條件", buy_=G.all_pass(ctx, Gp, [q for q in keys if q != k]))
     if ctx.market == "tw":
         old = G.gate_percentiles(ctx, G.facts(ctx, MORE["tw"]), MORE["tw"]).get("inst")
         if old is not None:
             G2 = {**Gp, "big": old}
             go("籌碼關卡改看外資和投信買超", "原本的籌碼關卡。有了集保資料之後，法人買超沒有額外的幫助", tot_=G.total(ctx, G2, keys, V), buy_=G.all_pass(ctx, G2, keys))
     go("只在調整日賣，平常都不動", "總分掉很多也等到下次調整日。成績差不多時，保留能早一點換掉的規則", exit_=None)
-    for k in G.soft(ctx.market, keys):
+    if "calm" in G.soft(ctx.market, keys):
         with np.errstate(all="ignore"):
-            go(f"「{G.GATES[ctx.market][k].name}」也要過關才能買", "會擋掉多頭時的領漲股，落後指數最多的時候也落後更多", buy_=buy & (Gp[k] >= G.PASS))
-    known = ctx.extra["buy"] & np.all([np.isfinite(Gp[k]) for k in keys], axis=0)
+            go(f"「{own['calm'].name}」也要過關才能買", "會擋掉多頭時的領漲股", buy_=buy & (Gp["calm"] >= G.PASS))
+    known = ctx.extra["buy"] & np.all([np.isfinite(Gp[k]) for k in keys if own[k].need and not own[k].free], axis=0)
     go("只看總分，不要求每一關都過", "某一關很差可以靠別關補回來。不同市場、檔數和頻率的結果不一致，差距在統計上不明顯，所以保留比較容易自己檢查的規則", buy_=known)
-
-    def stop(name, why, bad):                    # a price stop: the stock is sold (and replaced) the day the condition is true
-        r = S.pct_rank(tot, ctx.ok)
-        out = []
-        for f, a, p in G.phases(ctx.market, "M"):
-            sched = S.schedule(ctx.cal, f, a, p)
-            first = int(sched[sched >= G.START][0])
-            k = G.keep_mask(ctx, r, sched) & ~bad
-            out.append(S.simulate(ctx, np.arange(first, len(ctx.cal)), buy & np.isfinite(tot) & ~bad, k, tot, G.N, start=first, ind_cap=G.IND_CAP, slip=slip))
-        z = max(q.start for q in out)
-        add(name, why, out, np.nanmean([q.nav / q.nav[z] for q in out], axis=0), z)
     with np.errstate(all="ignore"):
         hi60 = pd.DataFrame(ctx.ex).rolling(60, min_periods=20).max().values
-        stop("移動停利：從 60 日高點回檔 15% 就賣", "常見的保護獲利做法", np.nan_to_num(px / hi60 < 0.85).astype(bool))
-        stop("跌破季線（60 日均線）就賣", "常見的技術停損", np.nan_to_num(px < R["ma60"].values).astype(bool))
+        go("移動停利：從 60 日高點回檔 15% 就賣", "常見的保護獲利做法", bad=np.nan_to_num(px / hi60 < 0.85).astype(bool))
+        go("跌破季線（60 日均線）就賣", "常見的技術停損", bad=np.nan_to_num(px < R["ma60"].values).astype(bool))
         b = pd.Series(np.cumprod(1 + np.nan_to_num(ctx.bench)))
         on = (b >= b.rolling(200, min_periods=100).mean()).values
-    add("大盤跌破 200 日均線時持股減半", "用大盤位置決定持股比重", sims, _overlay(ctx, nav, s0, np.where(on, 1.0, 0.5)), s0)
-    r = np.r_[0.0, np.nan_to_num(nav[1:] / nav[:-1] - 1)]
-    vol = pd.Series(r).rolling(60, min_periods=40).std().values * np.sqrt(S.per_year(ctx.cal))
-    with np.errstate(all="ignore"):
-        less = np.nan_to_num(np.round(np.minimum(1.0, 0.15 / vol), 1), nan=1.0)
-    add("波動變大時減碼", "近 60 日年化波動超過 15% 就照比例減少持股", sims, _overlay(ctx, nav, s0, less), s0)
-    half = np.full(len(nav), np.nan)
-    half[s0:] = np.cumprod(1 + np.r_[0.0, 0.5 * r[s0 + 1:] + 0.5 * np.nan_to_num(ctx.bench[s0 + 1:])])
-    add(f"一半資金改買{fund}", "最簡單的降低相對風險做法，但多賺的部分也少一半", sims, half, s0)
+    add("大盤跌破 200 日均線時持股減半", "用大盤位置決定持股比重", sims, [_overlay(ctx, x.nav, s0, np.where(on, 1.0, 0.5)) for x in sims])
+    rets = [np.r_[0.0, np.nan_to_num(x.nav[1:] / x.nav[:-1] - 1)] for x in sims]
+
+    def calmer(x, r):
+        vol = pd.Series(r).rolling(60, min_periods=40).std().values * np.sqrt(S.per_year(ctx.cal))
+        with np.errstate(all="ignore"):
+            return _overlay(ctx, x.nav, s0, np.nan_to_num(np.round(np.minimum(1.0, 0.15 / vol), 1), nan=1.0))
+    add("波動變大時減碼", "近 60 日年化波動超過 15% 就照比例減少持股", sims, [calmer(x, r) for x, r in zip(sims, rets)])
+    half = lambda r: np.r_[np.full(s0, np.nan), np.cumprod(1 + np.r_[0.0, 0.5 * r[s0 + 1:] + 0.5 * np.nan_to_num(ctx.bench[s0 + 1:])])]
+    add(f"一半資金改買{fund}", "最簡單的降低相對風險做法，但多賺的部分也少一半", sims, [half(r) for r in rets])
     only = [k for k in keys if k not in ("price", "calm", "rev")]
     if only and len(only) < len(keys):
         go("只看籌碼關卡，不看股價", "單純的籌碼選股", tot_=G.total(ctx, Gp, only, V), buy_=G.all_pass(ctx, Gp, only))
@@ -183,8 +188,8 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
                    ("issue_250", -1, "加一關：公司沒有增資", "公司自己賣新股票，通常被當成壞消息")],
             "us": [("short_interest_pct", -1, "加一關：空單比例低", "學術研究認為空單多的股票後來較弱"), ("insider_buyers_90", 1, "加一關：內部人買進", "內部人自己掏錢買"),
                    ("vol_60", -1, "加一關：低波動", "回檔會比較小")],
-            "cn": [("short_qty_chg_20", -1, "加一關：融券沒有增加", "放空的人沒有變多"), ("margin_chg_20", -1, "加一關：融資沒有增加", "借錢買股的人沒有變多"),
-                   ("lhb_inst_60", 1, "加一關：龍虎榜機構買超", "機構席位買進"), ("insider_net_chg", 1, "加一關：大股東增持", "公司自己人買進")]}
+            "cn": [("short_qty_chg_20", -1, "加一關：融券沒有增加", "放空的人沒有變多"), ("lhb_inst_60", 1, "加一關：龍虎榜機構買超", "機構席位買進"),
+                   ("insider_net_chg", 1, "加一關：大股東增持", "公司自己人買進")]}
     for name, sign, label, why in more.get(ctx.market, []):
         if name not in ctx.fs.factors:
             continue
@@ -211,43 +216,71 @@ def _overlay(ctx, nav, s0, want):
 
 
 # ---------------------------------------------------------------- choosing the gates from the past only
+_job = None
+
+
+def _work(x):
+    return _job(x)
+
+
+def _all(fn, items: list) -> list:
+    """fn(item) for every item, on all processor cores. The workers are copies of this process and share its memory."""
+    global _job
+    _job = fn
+    if (os.cpu_count() or 1) < 2:
+        return [fn(x) for x in items]
+    with mp.get_context("fork").Pool(os.cpu_count()) as pool:
+        return pool.map(_work, items, chunksize=1)
+
+
 def walk(ctx: S.Ctx, Gp: dict, V: dict, slip, split: int) -> tuple[dict, dict]:
     """Every January: take the combination of gates with the best result so far (by return, and by return per unit of
     risk), use it for that year. This is the honest answer to 'would you have picked these gates in time?'
-    Returns the numbers for the page, and the daily values of both ways of choosing."""
+    Where a gate counts twice, counting it once is one of the choices ("x2" marks the double count).
+    Returns the numbers for the page, and the daily values of both ways of choosing for three adjustment days."""
     more = G.gate_percentiles(ctx, G.facts(ctx, MORE[ctx.market]), MORE[ctx.market]) if MORE[ctx.market] else {}
     Gp = {**Gp, **more}
     ks = [k for k in list(G.GATES[ctx.market]) + list(more) if k in Gp]
     T, yr = len(ctx.cal), ctx.cal.year.values
-    navs = {}
-    for n in range(2, len(ks) + 1):
-        for sub in itertools.combinations(ks, n):
-            t = G.total(ctx, Gp, sub, V)
-            sims, nav, s0 = G.run(ctx, t, G.all_pass(ctx, Gp, sub), "M", slip=slip)
-            navs[sub] = nav
-    s0 = max(int(np.argmax(np.isfinite(n))) for n in navs.values())
-    rets = {k: np.nan_to_num(np.r_[0, n[1:] / n[:-1] - 1]) for k, n in navs.items()}
+    own = G.GATES[ctx.market]
+    twice = [k for k in own if own[k].weight > 1]
+
+    def follow(c):
+        sub = [k for k in c if k != "x2"]
+        sims, _, first = G.run(ctx, G.total(ctx, Gp, sub, V, once="x2" not in c), G.all_pass(ctx, Gp, sub), "M", slip=slip, few=True)
+        return first, np.array([np.nan_to_num(np.r_[0, x.nav[1:] / x.nav[:-1] - 1]) for x in sims], dtype="float32")
+    subs = [c for n in range(2, len(ks) + 1) for c in itertools.combinations(ks, n) if sum(own[k].weight > 0 if k in own else 1 for k in c) > 1]
+    subs += [c + ("x2",) for c in subs if any(k in c for k in twice)]
+    done = _all(follow, subs)
+    s0 = max(f for f, _ in done)
+    rets = {c: r for c, (_, r) in zip(subs, done)}                  # adjustment days x sessions
     y0 = int(yr[s0]) + 3
     a = int(np.argmax(yr == y0))
     keep = ("ann", "ann_b", "ann_ew", "mdd", "mdd_b", "sharpe", "sharpe_b", "ir", "rdd")
-    short = lambda nav: {k: round(q[k], 4) for q in [S.perf(ctx, np.where(np.arange(T) >= a - 1, nav, np.nan), a - 1, T - 1)] for k in keep if q.get(k) is not None}
-    out, value = {"from": str(ctx.cal[a].date()), "names": {k: (G.GATES[ctx.market].get(k) or MORE[ctx.market][k]).name for k in ks}, "v": {}}, {}
+    keep += ("ann_lo", "ann_hi", "rdd_w", "days")
+    path = lambda x: [np.r_[np.full(a - 1, np.nan), np.cumprod(1 + np.r_[0, q[a:]])] for q in x]
+    short = lambda navs: {k: v for k, v in G.across(ctx, navs, a - 1, T - 1).items() if k in keep}
+    names = {k: (own.get(k) or MORE[ctx.market][k]).name for k in ks}
+    if twice:
+        names["x2"] = "、".join(own[k].name for k in twice) + "加倍"
+    out, value = {"from": str(ctx.cal[a].date()), "names": names, "v": {}}, {}
     for vk, (_, keys) in G.VERSIONS[ctx.market].items():
-        style = G.soft(ctx.market, keys)                   # what makes a version calm is its style: it stays, everything else is chosen again
-        mine = [k for k in navs if all(q in k for q in style)]
-        v = {"sets": len(mine), "rule": short(navs[tuple(k for k in ks if k in keys)])}
+        style = [k for k in ("calm",) if k in keys and not own[k].need]      # what makes a version calm is its style: it stays, everything else is chosen again
+        mine = [k for k in rets if all(q in k for q in style)]
+        rule = tuple(k for k in ks if k in keys) + (("x2",) if any(k in keys for k in twice) else ())
+        v = {"sets": len(mine), "rule": short(path(rets[rule]))}
         for crit in ("sharpe", "ann"):
-            x, pick = np.zeros(T), {}
+            x, pick = np.zeros_like(rets[rule]), {}
             for y in range(y0, int(yr[-1]) + 1):
                 past = (np.arange(T) > s0) & (yr < y)
-                best = max(mine, key=lambda k: (rets[k][past].mean() / max(rets[k][past].std(), 1e-9)) if crit == "sharpe" else rets[k][past].mean())
+                got = lambda k: rets[k][:, past].mean(axis=0)
+                best = max(mine, key=lambda k: got(k).mean() / max(got(k).std(), 1e-9) if crit == "sharpe" else got(k).mean())
                 pick[str(y)] = list(best)
                 w = yr == y
-                x[w] = rets[best][w]
-            nav = np.full(T, np.nan)
-            nav[a - 1:] = np.cumprod(1 + np.r_[0, x[a:]])
-            value[f"{vk}|{crit}"] = nav
-            v[crit] = {**short(nav), "picks": pick}
+                x[:, w] = rets[best][:, w]
+            navs = path(x)
+            value.update({f"{vk}|{crit}|{i}": nav for i, nav in enumerate(navs)})
+            v[crit] = {**short(navs), "picks": pick}
         out["v"][vk] = v
     return out, value
 
