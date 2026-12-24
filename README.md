@@ -1,6 +1,6 @@
 # chip-radar 全球籌碼雷達
 
-每天自動抓取台、美、陸、港、日股的公開籌碼資料。台股、美股、陸股用一套驗證過的「籌碼關卡」規則產生買進名單、模型持股和扣成本後的成績，並合成一個三市場組合；港股、日股只列籌碼數據。結果顯示在 claude.ai 的「籌碼雷達」儀表板。
+每天自動抓取台、美、陸、港、日股的公開籌碼資料。台股、美股、陸股用一套驗證過的「籌碼關卡」規則產生持股名單（模型現在持有的股票）、候補名單和扣成本後的成績，並合成一個三市場組合；港股、日股只列籌碼數據。結果顯示在 claude.ai 的「籌碼雷達」儀表板。使用者照持股名單買，買好在頁面上按一下，頁面就記住他的股數，之後只列他要做的買賣。
 
 ```
 交易所／主管機關公開資料
@@ -78,14 +78,14 @@ claude.ai 儀表板「籌碼雷達」
 | 位置 | 內容 |
 |---|---|
 | `pipeline/markets/<市場>.py` | 各市場資料抓取與籌碼數據 |
-| `pipeline/gates.py` | 關卡、總分、買進名單、模型持股、成績 |
+| `pipeline/gates.py` | 關卡、總分、過關的前幾名、持股名單、候補名單、成績 |
 | `pipeline/strategy.py` | 投資組合模擬與績效統計 |
 | `pipeline/study.py` | 每週的依據 |
 | `pipeline/mix.py` | 三市場組合；每次有市場發佈時用最新的結果重算（`scripts/publish_dist.sh`） |
-| `pipeline/live.py` | 上線後的實際紀錄：每天公布的名單和模型持股的買賣，存檔後不再更改 |
+| `pipeline/live.py` | 上線後的實際紀錄：每天公布的買賣和過關的前幾名，存檔後不再更改 |
 | `pipeline/output.py` | 輸出儀表板用的 JSON |
 | `pipeline/quality.py` | 資料檢查 |
 | `pipeline/store.py` | Release 歷史資料存取（多個工作同時寫入時會安全合併） |
 | `scripts/sync.py`、`scripts/daily_task.md` | 更新儀表板：觸發更新、整理要上傳的檔案、產生提醒，以及完整步驟 |
-| `dashboard/index.html` | 儀表板頁面原始碼。下單清單的股數在頁面上計算，用 `summary.js` 的 `px`（名單股票的收盤價）和 `mix/summary.js` 的匯率 |
+| `dashboard/index.html` | 儀表板頁面原始碼。使用者的股數、市值、報酬和該做的買賣都在頁面上計算：用 `summary.js` 的 `px`（持股名單的收盤價）、`ex`（除權息和分割）和 `mix/summary.js` 的匯率，和模型現在的占比相比。使用者的持股只存在他的瀏覽器和他自己的 claude.ai 帳號，不會進 repo |
 | `tests/` | `python -m pytest tests` |
