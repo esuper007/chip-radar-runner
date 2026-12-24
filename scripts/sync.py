@@ -204,9 +204,9 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
                 if st == "out" and was.get("own", {}).get(c) != "out":          # a dip out of the top 15% needs no action before the next adjustment day
                     gs = [(s["gates"][g], r["g"].get(g)) for g in s["v"][vk]["gates"] if s["gates"][g].get("need", True)]
                     bad = [q["name"] for q, x in gs if (x < q.get("floor", R["pass"]) if x is not None else not q.get("free"))]
-                    lines.append(f"你的股票 {nm(c, r['n'])}：總分 {k}，跌破 {100 - R['exit']}，持有的話該換掉{'（沒過：' + '、'.join(bad) + '）' if bad else ''}")
+                    lines.append(f"自選股 {nm(c, r['n'])}：總分 {k}，跌破 {100 - R['exit']}，持有的話該換掉{'（沒過：' + '、'.join(bad) + '）' if bad else ''}")
             if waiting:
-                lines.append(f"今天是換股日，你的股票掉出前 {R['keep']}%、持有的話這次換掉：{'、'.join(waiting)}")
+                lines.append(f"今天是換股日，自選股掉出前 {R['keep']}%、持有的話這次換掉：{'、'.join(waiting)}")
         new["markets"][m] = cur
         if lines:
             msg += [f"【{name}】資料日 {s['asof']}"] + ["・" + x for x in lines]

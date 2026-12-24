@@ -228,6 +228,53 @@ def test_points_agree_with_the_rule():
     assert [G.points(x) for x in (0.4999, 0.5, 0.8499, 0.85, 1.0, np.float32(0.4), np.nan)] == [49, 50, 84, 85, 99, 40, None]
 
 
+def test_no_order_without_money():
+    """Two places are free but the cash only pays for one of them: the second is not an order, today or on any later day."""
+    T = 40
+    ctx = market(np.full((T, 5), 100.0))
+    tot = np.tile([5.0, 4.0, 3.0, 2.0, 1.0], (T, 1))
+    ctx.fs.meta["name"] = [f"n{i}" for i in range(5)]
+    w = np.array([0.45, 0.30, 0, 0, 0])
+    sim = S.Sim(None, 0, None, 0, 0, [(5, -1, 0, 0.1), (5, -1, 1, 0.1)], {T - 1: [0, 1, 2, 3]}, 0, w)
+    b = G.book(ctx, sim, tot, "M", 4)
+    assert [x["c"] for x in b["buys"]] == ["c2"] and 0.24 < b["buys"][0]["w"] < 0.25
+    sim.weight = np.array([0.6, 0.4, 0, 0, 0])
+    assert G.book(ctx, sim, tot, "M", 4)["buys"] == []
+
+
+def test_waiting_list():
+    """What is bought next: the holdings that stay count for the limits, the ones on their way out are free places, and nothing is listed twice."""
+    T, N = 30, 12
+    rng = np.random.default_rng(1)
+    ctx = market(100 * np.exp(np.cumsum(rng.normal(0, 0.02, (T, N)), 0)), industry=["A"] * 4 + ["B"] * 4 + ["C"] * 4)
+    ctx.ind = np.array([0] * 4 + [1] * 4 + [2] * 4)
+    tot = np.tile(np.arange(N, 0, -1.0), (T, 1)); buy = np.ones((T, N), bool)
+    own = lambda js: S.Sim(None, 0, None, 0, 0, [(5, -1, j, 0.0) for j in js], {}, 0)
+    kin, S.kin = S.kin, lambda *a: 0
+    try:
+        w = G.waiting(ctx, own([0, 1, 11]), tot, buy, None, 10, size=6)          # three of a kind at most; c11 is last of all, so it is on its way out
+        assert w["wait"] == ["c2", "c4", "c5", "c6", "c8", "c9"] and w["left"] == [["c3", "ind"], ["c7", "ind"]]
+        low = np.zeros((T, N), bool); low[-1, 3] = True
+        w = G.waiting(ctx, own([]), tot, buy & ~low, low, 10, size=3)
+        assert w["wait"] == ["c0", "c1", "c2"] and w["left"] == []                  # blocked, but its total is below the last one listed
+        assert ["c3", "block"] in G.waiting(ctx, own([]), tot, buy & ~low, low, 10, size=5)["left"]
+    finally:
+        S.kin = kin
+
+
+def test_what_a_holder_was_paid():
+    """Read from the traded and the adjusted closes: a cash dividend of 2, a tenfold split and nothing on other days."""
+    from pipeline import output
+    cal = pd.bdate_range("2026-01-01", periods=8)
+    raw = pd.DataFrame({"x": [100, 100, 98, 98, 98, 9.8, 9.9, 9.9], "y": [50.0] * 8}, index=cal)
+    adj = raw.copy()
+    adj.loc[cal[:5], "x"] /= 10; adj.loc[cal[:2], "x"] *= 0.98
+    fs = FactorSet("us", cal, raw.columns, {}, adj, pd.DataFrame(index=raw.columns), None)
+    fs.raw = {"traded": raw}
+    ex = output.paid_out(fs, {"x", "y", "gone"})
+    assert ex == {"x": [[str(cal[2].date()), 2.0, 1], [str(cal[5].date()), 0, 10.0]]}
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):

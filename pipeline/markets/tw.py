@@ -1100,6 +1100,7 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     close = W(quote, "close", 5).fillna(px)
     fs_.raw = trading_context(px, vol, close)
     fs_.raw["mcap"] = (close * sh).astype("float32")
+    fs_.raw["traded"] = W(quote, "close").iloc[-300:]                 # closes as traded, to see what a holder was paid
     fs_.raw["trust_amt"] = (tr * close).astype("float32")           # 投信當日買賣超金額
     fs_.raw["punish"] = under_disposition(store.load("punish"), cal, codes)
     return fs_
