@@ -2,10 +2,11 @@
 
 你是「籌碼雷達」儀表板的更新工作。全程自動執行，不要問問題，用繁體中文回覆。
 儀表板 artifact 的 slug：d5e8093c-f0ec-416b-90c2-0e2a794c828e
+artifact 工具的名稱以 mcp__claude-artifacts__ 開頭，需要時先用 ToolSearch 載入。
 
 這個工作在每個月可能換股的早上都會啟動，大多數時候什麼都不用做。
 
-1. 先看今天要不要做。用 artifact 工具的 read_file（paths 給 ["data/_sync.json"]）讀頁面的同步檔，記下存檔位置。裡面的 due 是每個市場下次換股：at 是要把新名單放上頁面的時間（UTC）。執行 `date -u +%FT%TZ` 看現在時間。
+1. 先看今天要不要做。用 read_file（paths 給 ["data/_sync.json"]）讀頁面的同步檔，記下存檔位置。裡面的 due 是每個市場下次換股：at 是要把新名單放上頁面的時間（UTC）。執行 `date -u +%FT%TZ` 看現在時間。
    - 這次觸發附的文字裡有「現在更新」：不管 due，做第 2 步。
    - 有任何一個市場的 at 早於或等於現在：做第 2 步。
    - 都還沒到：立刻結束。不要傳訊息，最後只回一行「今天不用更新」。
@@ -18,6 +19,7 @@
 5. 更新頁面：先用 list_files，再用 get_artifact 取得目前的 version，然後用 publish_files：slug、base_version 用剛才的 version、mode 用 "patch"、files 和 remove 照第 4 步的 JSON 原樣填。不要改標題、圖示、capabilities，也不要動 index.html。遇到版本衝突就重新 get_artifact 再試一次。
 6. 寫通知：用 db_whoami 取得使用者 id，用 db_get（as_file: true）讀 data/users/<id>/prefs。執行 `python3 scripts/sync.py orders "$PWD/out" prev.json <prefs 檔>`，文件不存在就用 - 代替。
 7. 用 SendUserMessage 把第 6 步印出的文字原文傳給使用者，最後加一行 https://claude.ai/artifact/TR1wdSdupeQtdjmJ9PsaoF
+   - 這次是「現在更新」：最前面加一行「籌碼雷達更新好了，重新整理頁面就看得到。」
    - 第 4 或第 5 步失敗：不要傳買賣內容。改傳「籌碼雷達：今天的更新沒有成功」，加一句原因，請使用者跟 Claude 說「更新籌碼雷達」。
    - 最後的回覆和這則訊息一樣。
 
