@@ -1,6 +1,8 @@
 """Checks of small parsing helpers (run: python -m tests.test_sources)."""
 import datetime as dt
 
+import pandas as pd
+
 from pipeline.markets.hk import parse_shortsell_day
 from pipeline.markets.jp import _date_in
 from pipeline.markets.us import nice_name
@@ -245,3 +247,45 @@ def test_downloaded_holder_tables_only_fill_gaps():
     assert (out["big400_pct"] == 40.01).sum() == 1
     with pytest.raises(SystemExit):
         merge_holders(old.assign(holders=1), new)
+
+
+def test_shenzhen_margin_is_asked_again(monkeypatch):
+    from pipeline.markets import cn
+    asked = []
+
+    class Site:
+        def stock_margin_detail_sse(self, date):
+            return pd.DataFrame({"标的证券代码": ["600000"], "融资余额": [1.0], "融资买入额": [1.0], "融券余量": [1.0]})
+
+        def stock_margin_detail_szse(self, date):
+            asked.append(date)
+            if len(asked) == 1:
+                raise ValueError("empty page")
+            return pd.DataFrame({"证券代码": ["000001"], "融资余额": [2.0], "融资买入额": [1.0], "融券余量": [1.0]})
+
+        def stock_nothing(self, date):
+            return pd.DataFrame()
+    monkeypatch.setattr(cn, "_ak", lambda: Site())
+    monkeypatch.setattr(cn.time, "sleep", lambda s: None)
+    df = cn.fetch_margin(dt.date(2026, 12, 21))
+    assert sorted(df["code"]) == ["000001", "600000"] and len(asked) == 2
+    assert cn._ask("stock_nothing", dt.date(2026, 12, 24)) is None
+
+
+def test_margin_days_without_one_exchange_are_fetched_again(monkeypatch):
+    from pipeline.markets import cn
+    have = pd.DataFrame({"code": ["600000", "000001", "600000"], "date": pd.to_datetime(["2026-12-10", "2026-12-10", "2026-11-12"])})
+    got = []
+
+    class Store:
+        def load(self, name): return have if name == "margin" else pd.DataFrame()
+        def dates(self, name): return {dt.date(2026, 11, 12), dt.date(2026, 12, 10)} if name == "price" else {dt.date(2026, 12, 20)}
+        def append(self, name, df): pass
+        def load_meta(self, name): return "2026-12-24"
+        def save_meta(self, name, obj): pass
+    monkeypatch.setattr(cn, "fetch_margin", lambda d: got.append(d) or pd.DataFrame())
+    for f in ("fetch_north", "fetch_gdhs", "fetch_universe"):
+        monkeypatch.setattr(cn, f, lambda *a, **k: pd.DataFrame())
+    monkeypatch.setattr(cn, "fetch_lhb", lambda *a, **k: pd.DataFrame())
+    cn.daily(Store(), dt.date(2026, 12, 24))
+    assert got == [dt.date(2026, 11, 12), *(dt.date(2026, 12, x) for x in (18, 21, 22, 23, 24))]      # the old hole, and the last week
