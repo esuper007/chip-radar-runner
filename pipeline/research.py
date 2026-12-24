@@ -266,6 +266,8 @@ def opens(market: str, *args) -> None:
 
 def probe(market: str, *args) -> None:
     """Which exchange calendars can be read by a program: status, type and the first characters of each address."""
+    from pathlib import Path as P
+    from . import output
     from .common import UA
     import requests
     urls = ["https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json",
