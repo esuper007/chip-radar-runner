@@ -55,14 +55,14 @@ def test_a_dip_out_of_the_top_waits_for_the_adjustment_day(run):
     text, st = run(total=70)
     assert text.strip() == "沒有新提醒"
     text, _ = run(st, total=70, asof="2026-12-24", today=True)
-    assert "今天是調整日" in text and "丙 9" in text
+    assert "今天是換股日" in text and "丙 9" in text
 
 
 def test_trades_and_the_coming_adjustment_day(run):
     text, st = run(total=90, sell="sell")
     assert "賣 甲 1；買 乙 2" in text
     text, st = run(st, total=90, asof="2027-01-08")
-    assert "2027-01-11 是調整日" in text
+    assert "2027-01-11 是換股日" in text
     text, _ = run(st, total=90, asof="2027-01-09")
     assert text.strip() == "沒有新提醒"
 

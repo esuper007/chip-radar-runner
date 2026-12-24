@@ -203,6 +203,8 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
                                 "left": {str(n): [[str(fs.codes[j]), why] for j, why in x.items()] for n, x in v["left"].items()},
                                 "names": {str(fs.codes[j]): _s(fs.meta["name"].get(fs.codes[j])) for js in v["list"].values() for j in js},
                                 "avoid": [str(fs.codes[j]) for j in bad], "perf": v["perf"], "book": v["book"]}
+        shown = {str(fs.codes[j]) for v in res["versions"].values() for js in v["list"].values() for j in js} | ({str(fs.codes[core[0]])} if core else set())
+        summary["px"] = {r["c"]: r["px"] for r in rows if r["c"] in shown}             # last prices of the listed stocks: the page works out how many shares to buy
         summary["study"] = study or {}
         summary["live"] = live or {}
         write_nav(out_dir / "nav.json", fs.calendar, {f"{vk}|{k}": x for vk, v in res["versions"].items() for k, x in v["nav"].items()}, res["ctx"].bench,
