@@ -19,7 +19,7 @@ def make(out, asof="2026-12-23", total=30, today=False, sell="keep", nxt="2027-0
         d.mkdir(parents=True, exist_ok=True)
         s = {"asof": asof, "alerts": {"data": []}}
         if m == "tw":
-            s |= {"rule": rule, "gates": {"big": {"name": "大錢在買"}}, "v": {"rev": {"gates": ["big"], "book": {"M20": book, "Q20": book}}}}
+            s |= {"rule": rule, "gates": {"big": {"name": "籌碼在集中"}}, "v": {"rev": {"gates": ["big"], "book": {"M20": book, "Q20": book}}}}
             (d / "screen.js").write_text(json.dumps({"rows": [{"c": c, "n": n, "k": {"rev": [total]}, "g": {"big": 20}} for c, n in (("9", "丙"), ("8", "丁"))]}))
         (d / "summary.js").write_text(json.dumps(s))
 
@@ -44,7 +44,7 @@ def run(tmp_path, monkeypatch, capsys):
 
 def test_a_fall_below_the_limit_is_told_once(run):
     text, st = run()
-    assert "丙 9" in text and "該換掉" in text and "大錢在買" in text
+    assert "丙 9" in text and "該換掉" in text and "籌碼在集中" in text
     text, _ = run(st)
     assert text.strip() == "沒有新提醒"
 

@@ -1,10 +1,12 @@
 """籌碼關卡: which chip facts count in each market, how every stock scores on each gate, and the list that follows.
 
-A gate is one question about a stock ("is big money buying?"). It is answered with one to four measured facts; each
+A gate is one question about a stock ("are its shares moving from small holders to large ones?"). It is answered with one to four measured facts; each
 fact is turned into a percentile among all tradable stocks of that day, and the gate is the percentile of their average.
   pass      the stock is better than at least half of the market on that gate (percentile >= 50)
   total     the plain average of the gates of a version, again as a percentile among tradable stocks
-  buy list  the 20 (or 10) best totals among the stocks that pass every gate, at most 30% from one industry
+  buy list  the 20 (or 10) best totals among the stocks that pass every gate, at most 30% from one industry. Calm in Taiwan
+            (need=False) is the exception: as a condition it kept the leaders of every bull market off the list, so it
+            only counts in the total
   hold      on an adjustment day (monthly or quarterly) a holding stays if its total is still in the best 15%;
             on any other day it is replaced only if its total has fallen below 60% of the market
   core      Taiwan: TSMC is always held at its weight in the 0050 fund and the list shares the rest. The fund is more than
@@ -56,6 +58,8 @@ class Gate:
     name: str
     ask: str
     inputs: tuple
+    need: bool = True       # False: counts in the total only, a stock may be bought without passing it
+    gap: str = ""           # shown when a stock has no score on this gate
 
 
 HIGH = Inp("x_high", 1, "距一年高點", "%", 1, "愈接近一年高點，表示這一年買進的人幾乎都賺錢，沒有套牢賣壓")
@@ -64,14 +68,15 @@ CALM = Inp("vol_60", -1, "近 60 日年化波動", "%", 0, "波動愈小，籌�
 
 GATES = {
     "tw": {
-        "big": Gate("大錢在買", "外資和投信最近一季有沒有持續加碼", (
-            Inp("foreign_net_60", 1, "外資 60 日買賣超占股本", "%", 2, "外資一季累計買超，和公司的大小比。單日最多算到平常一天的成交量，避免一筆鉅額交易就過關", scale=0.01),
-            Inp("trust_net_60", 1, "投信 60 日買賣超占股本", "%", 2, "投信一季累計買超，和公司的大小比。單日上限同外資", scale=0.01))),
+        "big": Gate("籌碼在集中", "股票有沒有從小股東手上流向大戶", (
+            Inp("small_chg_13w", -1, "10 張以下持股比例一季變化", "百分點", 2, "小股東手上的比例下降，表示股票集中到比較大的持有人手上。單獨檢驗時，這是台股最有效的籌碼數據"),
+            Inp("mid_chg_13w", 1, "100–400 張持股比例一季變化", "百分點", 2, "這個級距多半是國內大戶，法人買賣超看不到他們")),
+            gap="最近一季股本變動超過 3%（增資、減資或分割），或集保資料不到一季，持股級距不能前後比較，所以沒有分數，也不會買進。"),
         "short": Gate("空方沒盯上", "借券賣出和融券放空的壓力大不大", (
             Inp("sbl_dtc", -1, "借券賣出回補天數", "天", 1, "借券賣出餘額要幾天的成交量才能補完，愈多代表法人空方部位愈重", zero=True),
             Inp("short_margin_ratio", -1, "券資比", "%", 1, "融券餘額相對融資餘額，愈高代表放空的散戶愈多；一起看可以讓回檔變小"))),
         "price": Gate("股價有確認", "股價是不是真的在反映買盤", (HIGH, COST)),
-        "calm": Gate("走勢平穩", "漲跌是不是太劇烈", (CALM,)),
+        "calm": Gate("走勢平穩", "漲跌是不是太劇烈", (CALM,), need=False),
         "rev": Gate("營收在成長", "最近公布的月營收有沒有加速", (
             Inp("rev_accel", 1, "營收加速", "百分點", 1, "近 3 個月營收年增率，比三個月前的同一個數字高多少"),
             Inp("rev_yoy_3m", 1, "近 3 個月營收年增率", "%", 1, "最近 3 個月合計營收和去年同期比"))),
@@ -93,11 +98,12 @@ GATES = {
     },
 }
 
-VERSIONS = {
-    "tw": {"rev": ("籌碼＋趨勢＋營收", ("big", "short", "price", "calm", "rev")), "core": ("籌碼＋趨勢", ("big", "short", "price", "calm"))},
+VERSIONS = {        # the first one is what the page opens with
+    "tw": {"rev": ("積極", ("big", "short", "price", "rev")), "calm": ("穩健", ("big", "short", "price", "calm", "rev"))},
     "us": {"core": ("籌碼＋趨勢", ("big", "price"))},
     "cn": {"core": ("籌碼＋趨勢", ("big", "price", "calm"))},
 }
+VERSION_NOTES = {"tw": {"rev": "不管股價波動大小。報酬較高，落後指數時也落後較多", "calm": "走勢愈平穩，總分愈高。報酬較低，但比較不會大幅落後指數"}}
 TOP_CAP = {"us": 1000}          # only the largest companies: the free US price history lacks most delisted small caps
 NEED = {"us": "f13_w_chg"}      # stocks without this fact are not ranked
 # adjustment day of the month: right after the data that matters is out (TW revenue by the 10th, US 13F by the 15th)
@@ -188,11 +194,16 @@ def total(ctx: S.Ctx, G: dict, keys, V: dict | None = None) -> np.ndarray:
     return np.where(ctx.ok, t, np.nan).astype("float32")
 
 
+def soft(market: str, keys) -> list:
+    """The gates that only count in the total."""
+    return [k for k in keys if k in GATES[market] and not GATES[market][k].need]
+
+
 def all_pass(ctx: S.Ctx, G: dict, keys) -> np.ndarray:
-    ok = ctx.extra["buy"].copy()
+    ok, free = ctx.extra["buy"].copy(), soft(ctx.market, keys)
     with np.errstate(all="ignore"):
         for k in keys:
-            ok &= G[k] >= PASS
+            ok &= np.isfinite(G[k]) if k in free else G[k] >= PASS
     return ok
 
 
@@ -271,7 +282,7 @@ def result(ctx: S.Ctx, sims: list, nav: np.ndarray, s0: int, split: int, freq: s
     ts = [t for t in ts if t.get("win") is not None]
     if ts:
         out["trades"] = {k: round(float(np.mean([t[k] for t in ts if t.get(k) is not None])), 4)
-                         for k in ("n", "win", "beat", "avg", "med", "avg_x", "avg_win", "avg_loss", "hold")}
+                         for k in ("n", "win", "beat", "avg", "med", "avg_x", "avg_win", "avg_loss", "hold", "top1") if any(t.get(k) is not None for t in ts)}
     return out
 
 

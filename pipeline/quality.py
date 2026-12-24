@@ -33,7 +33,7 @@ EXPECTED_LAG = {"ftd": 35, "f13": 150, "revenue": 45, "si": 28, "tdcc": 10, "sho
 
 
 # datasets the rule itself needs: only problems with these are worth a notification
-CORE = {"tw": {"quote", "inst", "margin", "sbl", "revenue"}, "us": {"price", "f13"}, "cn": {"price", "gdhs"}}
+CORE = {"tw": {"quote", "tdcc", "margin", "sbl", "revenue"}, "us": {"price", "f13"}, "cn": {"price", "gdhs"}}
 
 
 def completeness(store: Store, datasets: list[str], calendar: pd.DatetimeIndex, lookback: int = 60) -> list[dict]:

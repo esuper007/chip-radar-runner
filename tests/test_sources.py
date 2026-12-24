@@ -201,3 +201,47 @@ def test_official_rate_table():
         assert x["rate"].tolist() == [32.75, 6.3973, 6.4] and str(x["date"].iloc[0].date()) == "2015-12-01"
     x = prices._fx_table(b"observation_date,DEXTAUS,DEXCHUS\n2015-12-01,32.75,6.3973\n2015-12-25,.,\n", {"USDTWD": "DEXTAUS", "USDCNY": "DEXCHUS"})
     assert len(x) == 2
+
+
+def test_holder_tables_count_from_the_monday_after():
+    import numpy as np
+    import pandas as pd
+
+    from pipeline.markets.tw import holder_factors
+    cal = pd.bdate_range("2026-01-05", "2026-12-18").drop(pd.Timestamp("2026-06-22"))      # one Monday is a holiday
+    weeks = pd.date_range("2026-01-09", "2026-12-18", freq="W-FRI")
+    codes = pd.Index(["1", "2"], name="code")
+    rows = [dict(date=d, code=c, holders=1000 + 10 * k, le10_pct=50 - 0.5 * k, m100_400_pct=10 + 0.1 * k, big400_pct=20.0 + k, big1000_pct=15.0)
+            for k, d in enumerate(weeks) for c in codes]
+    shares = pd.DataFrame(1e6, index=cal, columns=codes)
+    shares.loc["2026-06-10":, "2"] = 1.5e6                             # new shares: size classes of stock 2 cannot be compared across that day
+    f = holder_factors(pd.DataFrame(rows), shares, cal, codes)
+    a = f["small_chg_13w"]["1"]
+    w13 = weeks[13]                                                    # the first table with one 13 weeks earlier
+    assert a[:w13 + pd.Timedelta(days=2)].isna().all() and abs(a[w13 + pd.Timedelta(days=3)] + 6.5) < 1e-6
+    level = f["le10_pct"]["1"]
+    fri = pd.Timestamp("2026-06-19")
+    k = weeks.get_loc(fri)
+    assert level[fri] == 50 - 0.5 * (k - 1) and level[pd.Timestamp("2026-06-23")] == 50 - 0.5 * k      # Monday closed: usable on Tuesday
+    b = f["mid_chg_13w"]["2"]
+    assert np.isfinite(b[pd.Timestamp("2026-06-09")]) and b["2026-06-16":"2026-09-01"].isna().all() and np.isfinite(b.iloc[-1])
+    assert abs(f["holders_chg_13w"]["1"][pd.Timestamp("2026-12-18")] - (1000 + 10 * 48) / (1000 + 10 * 35) * 100 + 100) < 1e-3
+    old = holder_factors(pd.DataFrame([r for r in rows if r["date"] < pd.Timestamp("2026-08-01")]), shares, cal, codes)["le10_pct"]["1"]
+    assert np.isfinite(old["2026-08-21"]) and old["2026-08-31":].isna().all()                          # a table that stops coming is dropped
+
+
+def test_downloaded_holder_tables_only_fill_gaps():
+    import pandas as pd
+    import pytest
+
+    from pipeline.research import merge_holders
+    days = pd.date_range("2024-01-05", periods=30, freq="W-FRI")
+    new = pd.DataFrame([dict(date=d, code=str(c), holders=c, big400_pct=40.0, big1000_pct=30.0, le10_pct=20.0, m100_400_pct=5.0) for d in days for c in range(1101, 1601)])
+    new = pd.concat([new, new.head(1).assign(code="0050")])            # a fund: not a stock
+    old = new[(new["date"] >= days[5]) & (new["code"] != "0050")].drop(columns=["le10_pct", "m100_400_pct"]).assign(retail_pct=25.0)
+    old.loc[old.index[0], "big400_pct"] = 40.01                        # rounding
+    out = merge_holders(old, new)
+    assert len(out) == 15000 and out["m100_400_pct"].notna().all() and out["retail_pct"].notna().sum() == len(old)
+    assert (out["big400_pct"] == 40.01).sum() == 1
+    with pytest.raises(SystemExit):
+        merge_holders(old.assign(holders=1), new)

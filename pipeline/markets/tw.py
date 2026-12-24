@@ -17,6 +17,7 @@ import datetime as dt
 import os
 import re
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -297,6 +298,8 @@ def tdcc_derive(raw: pd.DataFrame) -> pd.DataFrame:
     def s(kind, levels):
         return p[kind][[l for l in levels if l in p[kind].columns]].sum(axis=1)
     out["holders"] = s("holders", range(1, 16))
+    out["le10_pct"] = s("pct", range(1, 4))              # ≤10張
+    out["m100_400_pct"] = s("pct", (10, 11))             # 100-400張
     out["retail_pct"] = s("pct", range(1, 9))            # ≤50張
     out["mid_pct"] = s("pct", range(9, 12))              # 50-400張
     out["big400_pct"] = s("pct", range(12, 16))          # >400張
@@ -308,6 +311,51 @@ def tdcc_derive(raw: pd.DataFrame) -> pd.DataFrame:
     out = out.reset_index()
     out["date"] = pd.to_datetime(out["date"].astype(str), format="%Y%m%d")
     return out
+
+
+# what the rule and the page use of the weekly holder table: (column, weeks of the change, per cent instead of points, name)
+HOLDER_CHANGES = (("le10_pct", 13, False, "small_chg_13w"), ("m100_400_pct", 13, False, "mid_chg_13w"), ("big1000_pct", 13, False, "big1000_chg_13w"),
+                  ("holders", 13, True, "holders_chg_13w"), ("big400_pct", 4, False, "big400_chg_4w"))
+HOLDER_DELAY = pd.Timedelta(days=3)     # the table of a Friday is published on the Saturday: it counts from the Monday
+HOLDER_STALE = 15                       # sessions after which an old table is no longer used
+
+
+def holder_factors(tdcc: pd.DataFrame, shares: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> dict[str, pd.DataFrame]:
+    """Who holds the shares: levels and changes of the weekly table, on the days they were public.
+
+    A change compares with the table that many weeks earlier (up to five weeks older where one is missing: the tables were
+    monthly until April 2015). It is left out when the number of shares changed by more than 3% in between, because a split,
+    a reduction or new shares move holders into another size class without anyone buying."""
+    t = tdcc.assign(date=pd.to_datetime(tdcc["date"])).drop_duplicates(["date", "code"], keep="last")
+    days = pd.DatetimeIndex(np.sort(t["date"].unique()))
+    first = cal.searchsorted(days + HOLDER_DELAY)                  # first session on which each table may be used
+    src = np.searchsorted(first, np.arange(len(cal)), side="right") - 1
+    use = (src >= 0) & (np.arange(len(cal)) - first[np.maximum(src, 0)] <= HOLDER_STALE)
+    n = shares.reindex(shares.index.union(days)).sort_index().ffill().bfill().reindex(index=days, columns=codes).values
+
+    def table(col):
+        return t.pivot(index="date", columns="code", values=col).reindex(index=days, columns=codes).values.astype("float64")
+
+    def daily(a):
+        out = np.full((len(cal), len(codes)), np.nan, "float32")
+        out[use] = a[src[use]]
+        return pd.DataFrame(out, index=cal, columns=codes)
+    f, tab = {}, {c: table(c) for c in ("le10_pct", "m100_400_pct", "big400_pct", "big1000_pct", "holders") if c in t.columns}
+    for c in ("le10_pct", "m100_400_pct", "big400_pct"):
+        if c in tab:
+            f[c] = daily(tab[c])
+    for c, weeks, pct, name in HOLDER_CHANGES:
+        if c not in tab:
+            continue
+        want = days - pd.Timedelta(days=7 * weeks - 3)
+        i = days.searchsorted(want, side="right") - 1
+        ok = (i >= 0) & ((want - days[np.maximum(i, 0)]).days <= 35)
+        i = np.maximum(i, 0)
+        with np.errstate(all="ignore"):
+            d = (tab[c] / tab[c][i] - 1) * 100 if pct else tab[c] - tab[c][i]
+            same = np.abs(n / n[i] - 1) <= 0.03
+        f[name] = daily(np.where(ok[:, None] & same, d, np.nan))
+    return f
 
 
 # ---------------------------------------------------------------- 集保股權分散: one year of history
@@ -935,13 +983,9 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     # --- 當沖
     f["daytrade_ratio_20"] = rsum(W(dtr, "daytrade_shares"), 20) / rsum(vol, 20).where(lambda x: x > 0) * 100
 
-    # --- 集保 (weekly -> forward fill up to 8 trading days; changes are taken between weekly reports)
+    # --- 集保 (weekly)
     if not tdcc.empty:
-        f["big400_pct"] = W(tdcc, "big400_pct", 8)
-        wk = tdcc.sort_values("date")
-        for col, nm in (("big400_pct", "big400_chg_4w"), ("retail_pct", "retail_chg_4w")):
-            wk[nm] = wk.groupby("code")[col].diff(4)
-            f[nm] = W(wk, nm, 8)
+        f.update(holder_factors(tdcc, shares, cal, codes))
 
     # --- 董監 (monthly)
     if not ins.empty:
