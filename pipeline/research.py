@@ -306,7 +306,61 @@ def disposition(market: str, *args) -> None:
     _save("disposition", d)
 
 
-TASKS = {"largetraders": largetraders, "lendfee": lendfee, "disposition": disposition, "study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
+def cnhold(market: str, *args) -> None:
+    """陸股：機構持股。`free` = the ten largest holders of the free float at every quarter end, added up by kind of holder (with the
+    announcement day); `inst` = number of funds, QFII and social security portfolios holding a stock at every quarter end."""
+    from .common import http_json
+    ends = [q for q in pd.date_range("2013-12-31", pd.Timestamp.today(), freq="QE")]
+    out = []
+    if args[0] == "free":
+        names = (("north", "香港中央结算"), ("nssf", "社保基金"), ("pension", "基本养老"), ("team", "中央汇金"), ("team", "中国证券金融"), ("team", "国新投资"))
+        for q in ends:
+            rows, page, pages = [], 1, 1
+            while page <= pages:
+                try:
+                    x = (http_json("https://datacenter-web.eastmoney.com/api/data/v1/get", {"sortColumns": "UPDATE_DATE,SECURITY_CODE,HOLDER_RANK", "sortTypes": "-1,1,1", "pageSize": "2000",
+                                   "pageNumber": str(page), "reportName": "RPT_F10_EH_FREEHOLDERS", "columns": "ALL", "source": "WEB", "client": "WEB", "filter": f"(END_DATE='{q.date()}')"}, retries=4) or {}).get("result") or {}
+                except Exception as e:
+                    log.warning("free holders %s page %d: %s", q.date(), page, type(e).__name__)
+                    page += 1
+                    continue
+                pages = int(x.get("pages") or 0)
+                rows += x.get("data") or []
+                page += 1
+            if not rows:
+                log.info("free holders %s: nothing", q.date())
+                continue
+            d = pd.DataFrame(rows)
+            if q == ends[0]:
+                log.info("free holders fields: %s", list(d.columns))
+            kind = next((c for c in ("HOLDER_NEWTYPE", "HOLDER_TYPE") if c in d), None)
+            d["grp"] = ""
+            for g, word in names:
+                d.loc[d["HOLDER_NAME"].astype(str).str.contains(word), "grp"] = g
+            d["kind"] = d[kind].astype(str) if kind else ""
+            for c in ("FREE_HOLDNUM_RATIO", "HOLD_NUM", "HOLDER_MARKET_CAP"):
+                d[c] = pd.to_numeric(d[c], errors="coerce") if c in d else None
+            g = d.groupby(["SECURITY_CODE", "kind", "grp"]).agg(n=("HOLDER_NAME", "nunique"), ratio=("FREE_HOLDNUM_RATIO", "sum"), num=("HOLD_NUM", "sum"), cap=("HOLDER_MARKET_CAP", "sum"), upd=("UPDATE_DATE", "max")).reset_index()
+            g.insert(0, "date", q)
+            log.info("free holders %s: %d pages, %d rows, %d stocks", q.date(), pages, len(d), g["SECURITY_CODE"].nunique())
+            out.append(g)
+        _save("cn_freeholders", pd.concat(out, ignore_index=True))
+        return
+    import akshare as ak
+    for q in ends:
+        for sym in ("基金持仓", "QFII持仓", "社保持仓"):
+            try:
+                d = ak.stock_report_fund_hold(symbol=sym, date=q.strftime("%Y%m%d"))
+            except Exception as e:
+                log.warning("institutions %s: %s", q.date(), type(e).__name__)
+                continue
+            log.info("institutions %s: %d rows", q.date(), len(d))
+            if len(d):
+                out.append(pd.DataFrame({"date": q, "kind": sym[:2], "code": d["股票代码"].astype(str), "n": d["持有基金家数"], "num": d["持股总数"], "cap": d["持股市值"], "chg": d["持股变动数值"], "chg_pct": d["持股变动比例"]}))
+    _save("cn_inst", pd.concat(out, ignore_index=True))
+
+
+TASKS = {"cnhold": cnhold, "largetraders": largetraders, "lendfee": lendfee, "disposition": disposition, "study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
 
 
 def main() -> None:
