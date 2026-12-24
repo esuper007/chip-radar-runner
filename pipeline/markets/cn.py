@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import time
 import unicodedata
 
 import pandas as pd
@@ -34,15 +35,25 @@ def _norm_code(s: pd.Series) -> pd.Series:
     return s.astype(str).str.extract(r"(\d{6})")[0]
 
 
-def fetch_margin(d: dt.date) -> pd.DataFrame:
-    ak, out = _ak(), []
-    for fn, ex in (("stock_margin_detail_sse", "SSE"), ("stock_margin_detail_szse", "SZSE")):
+def _ask(fn: str, d: dt.date, tries: int = 3, wait: float = 3.0) -> pd.DataFrame | None:
+    """One exchange's file of a day. Shenzhen's site does not answer the first request of a run, so an empty answer is asked for again."""
+    for i in range(tries):
         try:
-            df = getattr(ak, fn)(date=ymd(d))
+            df = getattr(_ak(), fn)(date=ymd(d))
+            if df is not None and not df.empty:
+                return df
         except Exception as e:
             log.debug("%s %s: %s", fn, d, e)
-            continue
-        if df is None or df.empty:
+        if i < tries - 1:
+            time.sleep(wait)
+    return None
+
+
+def fetch_margin(d: dt.date) -> pd.DataFrame:
+    out = []
+    for fn, ex in (("stock_margin_detail_sse", "SSE"), ("stock_margin_detail_szse", "SZSE")):
+        df = _ask(fn, d)
+        if df is None:
             continue
         log_fields_once(fn, df.columns)
         out.append(pd.DataFrame({
@@ -224,10 +235,10 @@ def margin_done(store: Store) -> set:
 
 def daily(store: Store, d: dt.date) -> dict:
     res = {}
-    done = margin_done(store)
-    for back in range(6, -1, -1):
+    done, sessions = margin_done(store), set(store.dates("price"))
+    for back in range(90, -1, -1):              # also the older days that still lack one of the exchanges
         dd = d - dt.timedelta(days=back)
-        if dd.weekday() < 5 and dd not in done:
+        if dd.weekday() < 5 and dd not in done and (back <= 6 or dd in sessions):
             m = fetch_margin(dd)
             store.append("margin", m)
             res[f"margin {dd}"] = len(m)
