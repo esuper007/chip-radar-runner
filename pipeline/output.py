@@ -203,8 +203,10 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
                                 "left": {str(n): [[str(fs.codes[j]), why] for j, why in x.items()] for n, x in v["left"].items()},
                                 "names": {str(fs.codes[j]): _s(fs.meta["name"].get(fs.codes[j])) for js in v["list"].values() for j in js},
                                 "avoid": [str(fs.codes[j]) for j in bad], "perf": v["perf"], "book": v["book"]}
-        shown = {str(fs.codes[j]) for v in res["versions"].values() for js in v["list"].values() for j in js} | ({str(fs.codes[core[0]])} if core else set())
-        summary["px"] = {r["c"]: r["px"] for r in rows if r["c"] in shown}             # last prices of the listed stocks: the page works out how many shares to buy
+        books = [b for v in res["versions"].values() for b in v["book"].values()]
+        shown = {h["c"] for b in books for k in ("held", "buys", "closed") for h in b[k]} | ({str(fs.codes[core[0]])} if core else set())
+        summary["px"] = {r["c"]: r["px"] for r in rows if r["c"] in shown}             # last prices of what the model holds or has just sold: the page works out the viewer's shares
+        summary["ex"] = paid_out(fs, shown)
         summary["study"] = study or {}
         summary["live"] = live or {}
         write_nav(out_dir / "nav.json", fs.calendar, {f"{vk}|{k}": x for vk, v in res["versions"].items() for k, x in v["nav"].items()}, res["ctx"].bench,
@@ -212,6 +214,27 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
     summary["alerts"] = {"asof": str(t.date()), "data": _failed(quality)}              # for the reminder of the scheduled task
     dump(out_dir / "summary.js", summary)
     return {"rows": len(rows), "asof": str(t.date())}
+
+
+def paid_out(fs: FactorSet, codes: set, days: int = 260) -> dict:
+    """What a holder of one share received on every day without dividend or after a split: {code: [[date, cash per share, shares per share]]}.
+    Read from the traded and the adjusted closes: the ratio between them jumps on such a day. Up to a fifth of the price counts as
+    cash (small stock dividends too, which is the same value that day); more, or less than nothing, is a split or a capital reduction."""
+    raw = (fs.raw or {}).get("traded")
+    if raw is None:
+        return {}
+    raw, adj, out = raw.iloc[-days:], fs.price.iloc[-days:], {}
+    for c in sorted(codes):
+        if c not in raw.columns:
+            continue
+        x = pd.DataFrame({"p": raw[c].astype("float64"), "a": adj[c].astype("float64")}).dropna()
+        f = x["a"] / x["p"]
+        g, prev = f / f.shift(1), x["p"].shift(1)
+        ev = [[str(d.date()), _r(prev[d] * (1 - 1 / g[d]), 4), 1] if 1 < g[d] <= 1.2 else [str(d.date()), 0, _r(g[d], 4)]
+              for d in x.index[((g - 1).abs() > 3e-4).values] if g[d] > 1 or g[d] < .95]
+        if ev:
+            out[c] = ev
+    return out
 
 
 def _costs(mk):

@@ -440,6 +440,9 @@ def _rescale(store: Store, have: pd.DataFrame, recent: pd.DataFrame) -> None:
     full = store.load("price").copy()
     cut = dict(zip(bad["code"], bad["date"]))
     mask = full["code"].isin(k_adj) & (full["date"] < full["code"].map(cut))
+    if not store.load_meta("splits_backfilled"):              # markets whose splits are not fetched: keep the ones seen here, on the first new day
+        new = recent[pd.to_datetime(recent["date"]) > pd.to_datetime(recent["code"].map(have.groupby("code")["date"].max()))].groupby("code")["date"].min()
+        _save_splits(store, [{"date": new[c], "code": c, "ratio": round(1 / k, 4)} for c, k in zip(bad["code"], bad["k_close"]) if abs(k - 1) > 0.02 and c in new.index])
     codes = full.loc[mask, "code"]
     full.loc[mask, "adj_close"] *= codes.map(k_adj)
     full.loc[mask, "close"] *= codes.map(k_close)

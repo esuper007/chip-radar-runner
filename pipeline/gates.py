@@ -393,7 +393,7 @@ def next_day(last: pd.Timestamp, freq: str, anchor: int, phase: int, market: str
     return ""
 
 
-def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str) -> dict:
+def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str, n: int = N) -> dict:
     """The model portfolio that really follows the rule: what it holds, since when, at what price, and what to do next."""
     t = len(ctx.cal) - 1
     r = S.pct_rank(tot, ctx.ok)[max(0, t - 9):]
@@ -430,10 +430,20 @@ def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str) -> dict:
     if t in sim.holdings:                   # orders decided today for the next session
         want = {str(ctx.codes[j]) for j in sim.holdings[t]}
         now = {h["c"] for h in held}
-        out["buys"] = [{"c": str(ctx.codes[j]), "n": nm(j)} for j in sim.holdings[t] if str(ctx.codes[j]) not in now]
         for h in held:
             if h["c"] not in want:
                 h["s"] = "sell"
+        # an order needs money: what is in cash and what the sales bring in, one place after the other
+        cb, cs = S.COSTS[ctx.market]
+        free = 1 - sum(h["w"] for h in held) - (core or {}).get("w", 0) + sum(h["w"] if h["s"] == "sell" else h["w"] - h.get("to", h["w"]) for h in held) * (1 - cs)
+        if core and core["do"] == "sell":
+            free += (core["w"] - core["k"]) * (1 - cs)
+        for j in sim.holdings[t]:
+            w = min((1 - (float(cw[1][t]) if cw else 0)) / n, free / (1 + cb))
+            if str(ctx.codes[j]) in now or w < 0.001:
+                continue
+            free -= w * (1 + cb)
+            out["buys"].append({"c": str(ctx.codes[j]), "n": nm(j), "w": round(w, 4)})
     for h in held:
         if h["s"] == "sell":
             h.pop("to", None)
@@ -445,27 +455,49 @@ def buy_list(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, n: int = N) -> list[i
     return pick(ctx, tot, buy, n)[0]
 
 
-def pick(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, n: int = N) -> tuple[list[int], dict]:
-    """The list, and the stocks with a higher total than the last one on it that were left out: {column: "ind" | "kin"}."""
+def pick(ctx: S.Ctx, tot: np.ndarray, buy: np.ndarray, n: int = N, own: list | None = None, size: int | None = None) -> tuple[list[int], dict]:
+    """The list, and the stocks with a higher total than the last one on it that were left out: {column: "ind" | "kin"}.
+    `own`: stocks that are already held. They count for the limits of a portfolio of n and are not listed again, so the result is
+    what would be bought next, `size` stocks of it."""
     t = len(ctx.cal) - 1
+    own = [int(j) for j in own or []]
     cand = np.flatnonzero(buy[t] & np.isfinite(tot[t]))
-    if ctx.extra.get("core"):
-        cand = cand[cand != ctx.extra["core"][0]]          # held anyway, at index weight
+    cand = cand[~np.isin(cand, own + ([ctx.extra["core"][0]] if ctx.extra.get("core") else []))]          # the core stock is held anyway, at index weight
     cand = cand[np.argsort(-tot[t, cand], kind="stable")]
     cap, alike, cnt, out, left = int(np.ceil(IND_CAP * n)), max(2, round(KIN_CAP * n)), {}, [], {}
+    for j in own:
+        cnt[int(ctx.ind[j])] = cnt.get(int(ctx.ind[j]), 0) + 1
     for j in cand:
         g = int(ctx.ind[j])
         if g >= 0 and cnt.get(g, 0) >= cap:
             left[int(j)] = "ind"
             continue
-        if S.kin(ctx, t, int(j), out) >= alike:
+        if S.kin(ctx, t, int(j), own + out) >= alike:
             left[int(j)] = "kin"
             continue
         cnt[g] = cnt.get(g, 0) + 1
         out.append(int(j))
-        if len(out) >= n:
+        if len(out) >= (size or n):
             break
     return out, left
+
+
+def waiting(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, buy: np.ndarray, blocked: np.ndarray | None, n: int, buys: list | tuple = (), size: int = N) -> dict:
+    """What the model portfolio would buy next, in this order, once places are free. The holdings that would be sold if today were
+    an adjustment day count as free places, `buys` (today's orders) as taken ones. {"wait": codes, "left": [[code, why it is passed over]]}"""
+    t = len(ctx.cal) - 1
+    r = S.pct_rank(tot[t:], ctx.ok[t:])[0]
+    cj, codes = ctx.extra["core"][0] if ctx.extra.get("core") else -1, {str(c): j for j, c in enumerate(ctx.codes)}
+    held = [int(j) for a, b, j, _ in sim.trades if b < 0 and j != cj and (t not in sim.holdings or j in sim.holdings[t])] + [codes[x["c"]] for x in buys]
+    stay = [j for j in held if not r[j] < KEEP]                  # no rank today (halted): it stays
+    free = buy.copy()
+    free[t, held] = False
+    out, left = pick(ctx, tot, free, n, own=stay, size=size)
+    if blocked is not None and out:
+        low = min(tot[t, j] for j in out)
+        with np.errstate(all="ignore"):
+            left.update({int(j): "block" for j in np.flatnonzero(blocked[t] & (tot[t] >= low)) if j not in held})
+    return {"wait": [str(ctx.codes[j]) for j in out], "left": [[str(ctx.codes[j]), why] for j, why in list(left.items())[:12]]}
 
 
 def compute(fs, bench: pd.Series | None, orders: dict | None = None) -> dict | None:
@@ -486,12 +518,13 @@ def compute(fs, bench: pd.Series | None, orders: dict | None = None) -> dict | N
         r = S.pct_rank(tot, ctx.ok)
         v = {"name": vname, "gates": list(keys), "total": tot, "rank": r, "pass": buy, "n_pass": int((buy[t] & np.isfinite(tot[t])).sum()),
              "list": {}, "left": {}, "perf": {}, "book": {}, "target": {}, "nav": {}}
+        blocked = ctx.extra["block"] & all_pass(ctx, G, keys, block=False) if ctx.extra["block"] is not None else None      # good enough, but under disposition
         for n in SIZES:
             v["list"][n], v["left"][n] = pick(ctx, tot, buy, n)
-            if ctx.extra["block"] is not None and v["list"][n]:           # good enough, but under disposition
+            if blocked is not None and v["list"][n]:
                 low = min(tot[t, j] for j in v["list"][n])
                 with np.errstate(all="ignore"):
-                    v["left"][n].update({int(j): "block" for j in np.flatnonzero(ctx.extra["block"][t] & all_pass(ctx, G, keys, block=False)[t] & (tot[t] >= low))})
+                    v["left"][n].update({int(j): "block" for j in np.flatnonzero(blocked[t] & (tot[t] >= low))})
         for freq in ("M", "Q"):
             for n in SIZES:                      # everything below is stored under e.g. "M20": monthly, 20 stocks
                 key = f"{freq}{n}"
@@ -500,7 +533,8 @@ def compute(fs, bench: pd.Series | None, orders: dict | None = None) -> dict | N
                 for i, x in enumerate(sims):             # the value from every adjustment day, for the three-market portfolio
                     v["nav"][f"{key}|{i}"] = np.where(np.arange(len(nav)) >= s0, x.nav, np.nan)
                 sim = sims[0]
-                v["book"][key] = {**book(ctx, sim, tot, freq), "live": live.model_return(ctx, sim)}
+                b = book(ctx, sim, tot, freq, n)
+                v["book"][key] = {**b, **waiting(ctx, sim, tot, buy, blocked, n, b["buys"]), "live": live.model_return(ctx, sim)}
                 v["target"][key] = [str(ctx.codes[j]) for j in sim.holdings.get(t, [])]
         out["versions"][vk] = v
         p = v["perf"][f"M{N}"]

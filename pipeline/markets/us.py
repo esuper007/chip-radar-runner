@@ -925,6 +925,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     size = company_value(W(price, "close") * sh, None if held is None else W(price, "close") * held, fs_.raw["value20"])
     size.loc[:, ~np.isin(codes, one.values)] = np.nan
     fs_.raw["mcap"] = size.astype("float32")
+    fs_.raw["traded"] = raw_close.iloc[-300:]                         # closes as traded, to see what a holder was paid
     log.info("company sizes: %d known, %d of them from what funds hold", int(fs_.raw["mcap"].iloc[-1].notna().sum()),
              int((fs_.raw["mcap"].iloc[-1].notna() & ~(sh.iloc[-1] > 0)).sum()))
     return fs_

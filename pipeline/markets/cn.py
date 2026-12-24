@@ -430,6 +430,7 @@ def symbols(store: Store) -> dict[str, str]:
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
     from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide
+    from ..prices import traded_close
 
     s = pd.Timestamp(since)
     price, mg, lhb, gd, gg = (store.load(x, s) for x in ("price", "margin", "lhb", "gdhs", "ggcg"))
@@ -477,6 +478,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         ms["融資餘額(億人民幣)"] = mg.groupby("date")["margin_bal"].sum() / 1e8
     fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.raw = trading_context(px, vol, close)
+    fs_.raw["traded"] = traded_close(close.iloc[-300:], store.load("splits"))        # closes as traded, to see what a holder was paid
     return fs_
 
 

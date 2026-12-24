@@ -113,3 +113,20 @@ def test_new_release_starts_empty(gh):
     s.append("a", rows(("2026-01-05", "1", 2)))
     s.push()
     assert gh.exists and len(pd.read_parquet(gh.dir / "a_2026.parquet")) == 1
+
+
+def test_split_is_kept_where_splits_are_not_fetched(tmp_path, monkeypatch):
+    """A 1.3-for-1 split changes the stored closes; the ratio is written down on the first new day, a plain dividend is not."""
+    from pipeline import prices
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    st = store.Store("cn")
+    d = pd.bdate_range("2026-05-04", periods=6)
+    have = pd.concat([pd.DataFrame({"date": d[:4], "code": c, "adj_close": 13.0, "close": 13.0, "volume": 100.0}) for c in ("a", "b")])
+    st.append("price", have)
+    new = pd.concat([pd.DataFrame({"date": d[1:], "code": "a", "adj_close": 10.0, "close": 10.0, "volume": 130.0}),
+                     pd.DataFrame({"date": d[1:], "code": "b", "adj_close": 12.9, "close": 13.0, "volume": 100.0})])
+    old = st.load("price").copy()
+    st.append("price", new)
+    prices._rescale(st, old, new)
+    sp = st.load("splits")
+    assert sp["code"].tolist() == ["a"] and sp["ratio"].tolist() == [1.3] and pd.Timestamp(sp["date"].iloc[0]) == d[4]

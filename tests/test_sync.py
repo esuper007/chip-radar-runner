@@ -75,7 +75,7 @@ def test_a_position_that_grew_too_big(run):
 def test_the_stock_at_index_weight(run):
     text, _ = run(core="buy", today=True, total=30)
     assert "丁 8 目前 55%，指數約 60%：換股剩下的錢拿來補買" in text
-    assert "你的股票 丙 9" in text and "你的股票 丁 8" not in text                # its own total does not matter
+    assert "自選股 丙 9" in text and "自選股 丁 8" not in text                # its own total does not matter
 
 
 def test_when_a_market_needs_a_new_run(monkeypatch):
