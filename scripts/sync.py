@@ -185,7 +185,7 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
                     lines.append(f"{nm(k['c'], k['n'])} 目前 {k['w']:.0%}，指數約 {k['k']:.0%}：" + ("賣掉多的部分" if k["do"] == "sell" else "換股剩下的錢拿來補買"))
                 left = (dt.date.fromisoformat(b["next"]) - dt.date.fromisoformat(s["asof"])).days
                 if 0 < left <= 4 and was.get("next") != b["next"]:
-                    lines.append(f"{b['next']} 是調整日，當天收盤後看新名單")
+                    lines.append(f"{b['next']} 是換股日，當天收盤後看新名單")
                     cur["next"] = b["next"]
                 else:
                     cur["next"] = was.get("next")
@@ -206,7 +206,7 @@ def remind(out: Path, watch: str, prefs: str, state: str) -> None:
                     bad = [q["name"] for q, x in gs if (x < q.get("floor", R["pass"]) if x is not None else not q.get("free"))]
                     lines.append(f"你的股票 {nm(c, r['n'])}：總分 {k}，跌破 {100 - R['exit']}，持有的話該換掉{'（沒過：' + '、'.join(bad) + '）' if bad else ''}")
             if waiting:
-                lines.append(f"今天是調整日，你的股票掉出前 {R['keep']}%、持有的話這次換掉：{'、'.join(waiting)}")
+                lines.append(f"今天是換股日，你的股票掉出前 {R['keep']}%、持有的話這次換掉：{'、'.join(waiting)}")
         new["markets"][m] = cur
         if lines:
             msg += [f"【{name}】資料日 {s['asof']}"] + ["・" + x for x in lines]

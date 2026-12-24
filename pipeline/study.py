@@ -159,7 +159,7 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
         if old is not None:
             G2 = {**Gp, "big": old}
             go("籌碼關卡改看外資和投信買超", "原本的籌碼關卡。有了集保資料之後，法人買超沒有額外的幫助", tot_=G.total(ctx, G2, keys, V), buy_=G.all_pass(ctx, G2, keys))
-    go("只在調整日賣，平常都不動", "總分掉很多也等到下次調整日。成績差不多時，保留能早一點換掉的規則", exit_=None)
+    go("只在換股日賣，平常都不動", "總分掉很多也等到下次換股日。成績差不多時，保留能早一點換掉的規則", exit_=None)
     if "calm" in G.soft(ctx.market, keys):
         with np.errstate(all="ignore"):
             go(f"「{own['calm'].name}」也要過關才能買", "會擋掉多頭時的領漲股", buy_=buy & (Gp["calm"] >= G.PASS))
@@ -331,7 +331,7 @@ def published_tw(ctx: S.Ctx, split: int, slip) -> list[dict]:
         sims = [S.simulate(ctx, S.schedule(ctx.cal, "Q", 1, p), top, top, sc, 50, start=max(first, G.START), value_weight=R["mcap"].values, slip=slip) for p in (0, 1, 2)]
         s0 = max(x.start for x in sims)
         add("外資成交占比高、內外資不分歧的大型股，前 50 檔，按市值加權", "TEJ 台灣經濟新報", "2020/12–2026/05 年化 30.1%（同期大盤 25.8%）",
-            "每季調整", np.nanmean([x.nav / x.nav[s0] for x in sims], axis=0), s0, sims, freq="Q")
+            "每季換股", np.nanmean([x.nav / x.nav[s0] for x in sims], axis=0), s0, sims, freq="Q")
     amt = np.nan_to_num(R["trust_amt"].values)
     hold = 11
     top = _top(amt, listed & (amt > 0), 5)
