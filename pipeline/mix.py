@@ -148,11 +148,12 @@ def compute(folder: Path) -> dict | None:
         wc, y = align(walked, fx)
         ref = {s: combine(wc, {m: y[m]["b"].values for m in MARKETS}, w, cost=False) for s, w in SPLITS.items()}
         out["walk"] = {"from": str(wc[1].date()), "v": {}}
+        z = {m: x[m].reindex(x[m].index.union(wc)).sort_index().ffill().reindex(wc) for m in MARKETS}      # the present rule over the same years
         for vk in vers["tw"]:
             col = lambda m, q: f"{vk if m == 'tw' else vers[m][0]}|{q}"
             if all(many(y, m, col(m, q)) for m in MARKETS for q in ("sharpe", "ann")):
-                out["walk"]["v"][vk] = {s: {q: result(wc, both(wc, {m: many(y, m, col(m, q)) for m in MARKETS}, w), ref[s], detail=False)["full"]
-                                            for q in ("sharpe", "ann")} for s, w in SPLITS.items()}
+                way = {q: {m: many(y, m, col(m, q)) for m in MARKETS} for q in ("sharpe", "ann")} | {"rule": {m: many(z, m, col(m, f"M{G.N}")) for m in MARKETS}}
+                out["walk"]["v"][vk] = {s: {q: result(wc, both(wc, way[q], w), ref[s], detail=False)["full"] for q in way} for s, w in SPLITS.items()}
     return out
 
 
