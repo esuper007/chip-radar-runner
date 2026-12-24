@@ -10,7 +10,7 @@ Release store-<市場>   歷史資料（每年一個 parquet，不佔 git 歷史
         │  pipeline.run build（每天）、pipeline.run study（每週）
         ▼
 分支 dist             當日結果：summary / screen / series / study，以及三市場組合 mix（每次覆蓋）
-        │  scripts/sync.py（手動，或打開每日排程工作）
+        │  scripts/sync.py（每月換股的早上由排程工作執行，或手動）
         ▼
 claude.ai 儀表板「籌碼雷達」
 ```
@@ -86,6 +86,7 @@ claude.ai 儀表板「籌碼雷達」
 | `pipeline/output.py` | 輸出儀表板用的 JSON |
 | `pipeline/quality.py` | 資料檢查 |
 | `pipeline/store.py` | Release 歷史資料存取（多個工作同時寫入時會安全合併） |
-| `scripts/sync.py`、`scripts/daily_task.md` | 更新儀表板：觸發更新、整理要上傳的檔案、產生提醒，以及完整步驟 |
+| `scripts/sync.py`、`scripts/task.md` | 更新儀表板：等換股日的資料到齊、整理要上傳的檔案、寫通知，以及排程工作的完整步驟 |
+| `pipeline/closed.py` | 台、美、陸股的休市日：頁面上的換股日和下單時間照這份算 |
 | `dashboard/index.html` | 儀表板頁面原始碼。使用者的股數、市值、報酬和該做的買賣都在頁面上計算：用 `summary.js` 的 `px`（持股名單的收盤價）、`ex`（除權息和分割）和 `mix/summary.js` 的匯率，和模型現在的占比相比。使用者的持股只存在他的瀏覽器和他自己的 claude.ai 帳號，不會進 repo |
 | `tests/` | `python -m pytest tests` |

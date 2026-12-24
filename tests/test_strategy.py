@@ -76,13 +76,15 @@ def test_schedule():
 
 
 def test_next_adjustment_day():
-    import pandas as pd
-
+    from pipeline.closed import new_york
     from pipeline.gates import next_day
-    d = pd.Timestamp("2026-12-23")
-    assert next_day(d, "M", 18, 1, "us") == "2027-01-19"              # Monday the 18th is a US holiday
-    assert next_day(d, "Q", 18, 1, "us") == "2027-02-18" and next_day(d, "M", 11, 0, "tw") == "2027-01-11"
-    assert next_day(pd.Timestamp("2027-05-20"), "M", 18, 1, "us") == "2027-06-21"
+    d, us = pd.Timestamp("2026-12-23"), new_york(2027)[0]
+    assert next_day(d, "M", 18, 1, us) == "2027-01-19"                # Monday the 18th is a US holiday
+    assert next_day(d, "Q", 18, 1, us) == "2027-02-18" and next_day(d, "M", 11, 0) == "2027-01-11"
+    assert next_day(pd.Timestamp("2027-05-20"), "M", 18, 1, us) == "2027-06-21"
+    spring = [str(x.date()) for x in pd.bdate_range("2027-02-05", "2027-02-12")]
+    assert next_day(pd.Timestamp("2027-01-11"), "M", 11, 0, spring) == "2027-02-15"        # China opens again on Monday the 15th
+    assert next_day(pd.Timestamp("2027-02-15"), "M", 11, 0, spring) == "2027-03-11"        # the day itself: on to the next month
 
 
 def test_industry_cap():

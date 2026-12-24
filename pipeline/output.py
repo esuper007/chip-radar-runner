@@ -187,6 +187,8 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
     summary = {"market": mk, "asof": str(t.date()), "n": len(rows), "n_ok": int(np.sum(ok)), "shards": SHARDS, "market_series": mkt, "freshness": freshness, "quality": quality,
                "ref": [{"k": k, "label": lb, "unit": u, "nd": nd} for k, lb, u, nd, _ in ref],
                "charts": [{"k": n, "label": CHART_LABELS[n][0], "unit": CHART_LABELS[n][1]} for n in names]}
+    if fs.closed:
+        summary["closed"] = fs.closed
     if res:
         core = res["ctx"].extra.get("core")
         summary["rule"] = {"n": G.N, "sizes": list(G.SIZES), "keep": round((1 - G.KEEP) * 100), "exit": round((1 - G.EXIT) * 100), "pass": round(G.PASS * 100), "grow": list(G.GROW), "kin": {"cap": round(G.KIN_CAP * 100), "corr": KIN_CORR, "days": KIN_DAYS}, "days": [p[1] for p in G.phases(mk, "M")], "cap": round(G.IND_CAP * 100) if (res["ctx"].ind >= 0).any() else None,      # no industry data, no cap

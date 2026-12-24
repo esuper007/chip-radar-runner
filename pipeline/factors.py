@@ -23,6 +23,7 @@ class FactorSet:
     market_series: dict[str, pd.Series] = field(default_factory=dict)  # market-level chip series
     quality: list = field(default_factory=list)                        # build-time data checks
     raw: dict[str, pd.DataFrame] = field(default_factory=dict)         # helper frames: value20, mcap, cost ...
+    closed: dict | None = None                                         # weekdays without trading that are known ahead (pipeline/closed.py)
 
 
 # ---------------------------------------------------------------- wide helpers
