@@ -253,6 +253,7 @@ const behind = (s, m = S.m) => {                                     // weekdays
 const sum = () => S.sum[S.m], scr = () => S.scr[S.m];
 const verKey = (m = S.m) => { const v = S.sum[m]?.v; if (!v) return null; return v[S.ver[m]] ? S.ver[m] : Object.keys(v)[0]; };
 const V = (m = S.m) => S.sum[m]?.v?.[verKey(m)];
+const walkOf = (w, k) => w?.v?.[k] ? {from: w.from, names: w.names, ...w.v[k]} : null;                    // the gates chosen again every January, for one version
 const pk = () => S.freq + S.n;                                         // which results are shown: "M20" = adjusted every month, 20 stocks
 const core = (m = S.m) => S.sum[m]?.rule?.core;                        // the stock that is held at its weight in the fund (Taiwan)
 const rowOf = c => (S.scr[S.m]?.by || new Map()).get(c);
@@ -339,7 +340,7 @@ function years(el, ys, a, b){
 }
 
 // ---------- pieces ----------
-const gv = (v, name = "", free = false) => `<span class="gv ${v == null || free ? "o" : v >= 50 ? "" : "x"}">${name ? `<span>${esc(name)}</span>` : ""}<i>${v == null || free ? "" : v >= 50 ? "✓" : "✕"}</i>${v ?? "—"}</span>`;
+const gv = (v, name = "", free = false) => `<span class="gv ${v == null || free ? "o" : v >= 50 ? "" : "x"}">${name ? `<span>${esc(name)}</span>` : ""}${v == null || free ? "" : `<i>${v >= 50 ? "✓" : "✕"}</i>`}${v ?? "—"}</span>`;
 const isFree = k => sum().gates[k].need === false, freeName = () => V().gates.filter(isFree).map(k => sum().gates[k].name).join("、");      // counts in the total, is not a condition
 const gateTh = () => V().gates.map(k => `<th title="${esc(sum().gates[k].ask)}">${esc(sum().gates[k].name)}</th>`).join("");
 const gateTd = r => V().gates.map(k => `<td class="g" data-l="${esc(sum().gates[k].name)}">${gv(r.g?.[k], "", isFree(k))}</td>`).join("");
@@ -370,7 +371,7 @@ function renderNow(){
   const s = sum(), v = V(), el = $("nowBody");
   if (!v){ el.innerHTML = `<p class="say">${esc(mName(S.m))}只列籌碼數據，不給買賣結論</p>${behind(s.asof) ? `<p class="txt lag">資料停在 ${day(s.asof)}，已經落後 ${behind(s.asof)} 個平日（國定假日也算在內）。</p>` : ""}<p class="txt" style="margin-top:8px">這個市場免費的籌碼資料歷史太短，或驗證沒有通過，所以沒有可以照著做的規則。你可以查單檔股票，或在籌碼排行裡排序比較。</p>`; return; }
   const b = v.book[pk()], p = v.perf[pk()], R = s.rule, sell = b.held.filter(h => h.s === "sell"), next = b.held.filter(h => h.s === "next"), f = p.full || {}, bn = R.bench.name;
-  const lr = b.live, w = s.study?.walk, move = sell.length || b.buys.length, c0 = R.core, each = (1 - (c0?.w || 0)) / S.n;
+  const lr = b.live, w = walkOf(s.study?.walk, verKey()), move = sell.length || b.buys.length, c0 = R.core, each = (1 - (c0?.w || 0)) / S.n;
   const lag = behind(s.asof), [ny, nm, nd] = b.next.split("-").map(Number), gone = new Date(ny, nm - 1, nd) < today0();
   const mine = WL.items.filter(x => x.m === S.m).map(x => rowOf(x.c)).filter(r => r && kOf(r) != null), out = mine.filter(r => kOf(r) < 100 - R.exit), wait = mine.filter(r => kOf(r) >= 100 - R.exit && kOf(r) < 100 - R.keep);
   el.innerHTML = `<div class="ctrl">${Object.keys(s.v).length > 1 ? `<span>風格${seg("segV", Object.entries(s.v).map(([k, x]) => [k, x.name]), verKey())}</span>` : ""}<span>名單檔數${seg("segN", SIZES, S.n)}</span><span>調整頻率${seg("segF", FREQS, S.freq)}</span></div>${verNote(S.m)}
@@ -507,20 +508,20 @@ async function explain(r){
 const span = w => { const a = Math.min(w.sharpe.ann, w.ann.ann), b = Math.max(w.sharpe.ann, w.ann.ann); return num(a * 100, 0) === num(b * 100, 0) ? pc(b) : `${num(a * 100, 0)}–${pc(b, 0)}`; };      // gates re-chosen every January from past data only
 const UNI = {tw:"上市滿一年、日均成交 3,000 萬元以上", us:"上市滿一年、市值前 1,000 大、日均成交 1,000 萬美元以上", cn:"上市滿一年、日均成交 1 億元以上"};
 function renderProof(){
-  const s = sum(), v = V(); if (!v) return; const R = s.rule, p = v.perf[pk()], p20 = v.perf[S.freq + "20"], f = p.full || {}, bn = R.bench.name, st = s.study || {}, sv = st.v?.[verKey()] || {}, w = st.walk, c0 = R.core, me = `${v.name}，${S.n} 檔（${S.freq === "M" ? "每月" : "每季"}）`;
+  const s = sum(), v = V(); if (!v) return; const R = s.rule, p = v.perf[pk()], p20 = v.perf[S.freq + "20"], f = p.full || {}, bn = R.bench.name, st = s.study || {}, sv = st.v?.[verKey()] || {}, w = walkOf(st.walk, verKey()), c0 = R.core, me = `${v.name}，${S.n} 檔（${S.freq === "M" ? "每月" : "每季"}）`;
   $("proofNote").textContent = `${me}，對照${bn}（含息）`;
   const row = (t, q) => q ? `<tr><td class="l nw">${t}<small class="muted" style="display:block">${q.from.slice(0, 7)} 至 ${q.to.slice(0, 7)}</small></td><td><b>${pc(q.ann)}</b></td><td>${pc(q.ann_b)}</td><td>${pc(q.ann_ew)}</td><td><b>${pc(q.mdd)}</b></td><td>${pc(q.mdd_b)}</td><td><b>${pc(q.rdd)}</b></td><td><b>${num(q.ir, 2)}</b></td><td>${num(q.sharpe, 2)}</td><td>${num(q.sharpe_b, 2)}</td></tr>` : "";
   const ys = (p.years || []).filter(y => y.b != null), lag = ys.filter(y => y.p < y.b).length, t = p.trades || {}, cap = R.cap ? `，同產業最多 ${Math.ceil(R.cap / 100 * S.n)} 檔` : "", D = sv.drop, base = p20.full;
   const swap = D ? v.gates.map(g => [g, D[g]?.[S.freq]?.full]).filter(([, x]) => x && x.ann > base.ann + .01 && x.mdd < base.mdd - .05).map(([g, x]) => `「${s.gates[g].name}」讓年化少 ${num((x.ann - base.ann) * 100, 1)}%，換到最大回檔從 ${num(-x.mdd * 100, 0)}% 縮小到 ${num(-base.mdd * 100, 0)}%。`).join("") : "";
   const drow = (n, x, c) => `<tr${c ? ` class="me"` : ""}><td class="l nw">${n}</td><td>${pc(x.full.ann)}</td><td>${c ? "—" : sg(x.full.ann - base.ann)}</td><td>${pc(x.full.mdd)}</td><td>${pc(x.full.rdd)}</td><td>${num(x.full.ir, 2)}</td><td>${pc(x.oos?.ann)}</td></tr>`;
-  const rule = w?.rule?.ann != null ? w.rule : w?.rule?.[verKey()] || {}, now = [...v.gates].sort().join(), fixed = w?.sharpe?.picks && [...Object.values(w.sharpe.picks), ...Object.values(w.ann.picks)].every(x => [...x].sort().join() === now);
+  const rule = w?.rule || {}, now = [...v.gates].sort().join(), fixed = w?.sharpe?.picks && [...Object.values(w.sharpe.picks), ...Object.values(w.ann.picks)].every(x => [...x].sort().join() === now);
   let picks = "";
   if (w?.sharpe?.picks && w.names){ const all = [...Object.values(w.sharpe.picks), ...Object.values(w.ann.picks)], c = Object.keys(w.names).map(k => [w.names[k], all.filter(x => x.includes(k)).length / all.length]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]); picks = `被挑中的比例：${c.map(([n, q]) => `${n} ${pc(q, 0)}`).join("、")}。`; }
   let h = `<div class="legend"><span style="--k:var(--s1)">${esc(me)}</span><span style="--k:var(--s2)">${esc(bn)}</span><span style="--k:var(--s0)">平均股票</span></div><div id="cEq"></div>
   <p class="small">一開始投入 1 元，扣成本後變成多少，縱軸每一格是兩倍。平均股票是所有符合成交條件的股票，每檔放一樣多。</p>
   <div class="scroll" style="margin-top:12px"><table><thead><tr><th class="l">期間</th><th>規則年化</th><th>${esc(bn)}</th><th>平均股票</th><th>規則最大回檔</th><th>${esc(bn)}</th><th>相對最慘落後</th><th>資訊比率</th><th>規則夏普值</th><th>${esc(bn)}</th></tr></thead><tbody>${row("全部", p.full)}${row("2021 年以前", p.is)}${row("2021 年以後", p.oos)}</tbody></table></div>
   <p class="small" style="margin-top:8px">相對最慘落後：和${esc(bn)}比，從領先最多時算起，曾經落後多少。資訊比率：每承擔一分和${esc(bn)}不同的風險，換到多少超額報酬，0.5 算好、1 算頂尖。夏普值：每承擔一分波動換到多少報酬。${t.n ? `平均抱 ${num(t.hold, 0)} 個交易日，${pc(t.win, 0)} 的交易賺錢，賺的平均 ${sg(t.avg_win)}、賠的平均 ${sg(t.avg_loss)}。` : ""}交易成本每年約 ${pc(p.cost)}（買進 ${num(R.cost[0] * 100, 2)}%、賣出 ${num(R.cost[1] * 100, 2)}%，成交小的股票再加滑價）。</p>
-  <div class="two" style="margin-top:22px"><div class="stackp"><h3>實際可以期待多少</h3>${w ? `<p class="txt">關卡是看過全部歷史才決定的，所以上面的成績偏樂觀。如果每年一月只用當時以前的資料，從 ${w.sets} 種組合重新挑關卡，${esc(w.from.slice(0, 4))} 年以來${fixed ? `每次選到的都是現在這幾關，年化 <b>${pc(w.sharpe.ann)}</b>、最大回檔 ${pc(w.sharpe.mdd)}，同期${esc(bn)} ${pc(w.sharpe.ann_b)}、${pc(w.sharpe.mdd_b)}。` : `：挑夏普值最高的，年化 <b>${pc(w.sharpe.ann)}</b>、最大回檔 ${pc(w.sharpe.mdd)}；挑報酬最高的，年化 <b>${pc(w.ann.ann)}</b>、最大回檔 ${pc(w.ann.mdd)}。同期${esc(bn)} ${pc(w.sharpe.ann_b)}、${pc(w.sharpe.mdd_b)}，現在的規則 ${pc(rule.ann)}、${pc(rule.mdd)}。前兩個結果比較接近真的照做會得到的成績。${picks}`}</p>` : ""}
+  <div class="two" style="margin-top:22px"><div class="stackp"><h3>實際可以期待多少</h3>${w ? `<p class="txt">關卡是看過全部歷史才決定的，所以上面的成績偏樂觀。如果每年一月只用當時以前的資料，從 ${w.sets} 種組合重新挑關卡${freeName() ? `（都保留「${esc(freeName())}」）` : ""}，${esc(w.from.slice(0, 4))} 年以來${fixed ? `每次選到的都是現在這幾關，年化 <b>${pc(w.sharpe.ann)}</b>、最大回檔 ${pc(w.sharpe.mdd)}，同期${esc(bn)} ${pc(w.sharpe.ann_b)}、${pc(w.sharpe.mdd_b)}。` : `：挑夏普值最高的，年化 <b>${pc(w.sharpe.ann)}</b>、最大回檔 ${pc(w.sharpe.mdd)}；挑報酬最高的，年化 <b>${pc(w.ann.ann)}</b>、最大回檔 ${pc(w.ann.mdd)}。同期${esc(bn)} ${pc(w.sharpe.ann_b)}、${pc(w.sharpe.mdd_b)}，現在的規則 ${pc(rule.ann)}、${pc(rule.mdd)}。前兩個結果比較接近真的照做會得到的成績。${picks}`}</p>` : ""}
     <ul class="plain"><li>${Math.abs(f.t_b ?? 0) >= 2 ? `對${esc(bn)}的領先在統計上算明顯（t 值 ${num(f.t_b, 1)}，2 以上算明顯）。` : `對${esc(bn)}的領先還不能排除運氣（t 值 ${num(f.t_b, 1)}，2 以上才算明顯），對平均股票的領先 t 值是 ${num(f.t_ew, 1)}。`}</li><li>${ys.length} 年中有 ${lag} 年輸給${esc(bn)}，要能忍受連續落後。</li><li>曾經從高點回檔 ${pc(Math.abs(f.mdd ?? 0), 0)}，下次可能更深。</li>${t.top1 > .25 ? `<li>報酬集中在少數股票：最賺的 1% 交易貢獻了 ${pc(t.top1, 0)} 的報酬。要整份名單都買，自己挑幾檔很可能錯過。</li>` : ""}${c0 ? `<li>${esc(c0.n)}占約 ${pc(c0.w, 0)}，它大跌時整個組合會跟著跌，和${esc(bn)}一樣。</li>` : ""}${S.m === "us" ? `<li>免費來源沒有大部分已下市美股的股價，倒掉或被併購的公司不在回測裡，成績偏樂觀。只從市值前 1,000 大選股，是為了把這個影響降低。</li>` : ""}</ul></div>
     <div><h3>逐年報酬</h3><div class="legend"><span class="box" style="--k:var(--s1)">規則</span><span class="box" style="--k:var(--s2)">${esc(bn)}</span></div><div id="cYr"></div><details><summary>看數字</summary><table><thead><tr><th class="l">年</th><th>規則</th><th>${esc(bn)}</th><th>平均股票</th></tr></thead><tbody>${(p.years || []).map(y => `<tr><td class="l">${y.y}</td><td class="${tone(y.p)}">${sg(y.p)}</td><td>${sg(y.b)}</td><td>${sg(y.e)}</td></tr>`).join("")}</tbody></table></details></div></div>
   <h3>規則怎麼運作</h3><ul class="plain"><li>只看${UNI[S.m]}的股票。每一關和全市場比，換成 0 到 99 分。</li><li>${freeName() ? `除了「${esc(freeName())}」，每一關都 ${R.pass} 分以上才能買。「${esc(freeName())}」只算進總分，影響名次。` : `每一關都 ${R.pass} 分以上才能買。`}過關的股票取總分（各關平均後再和全市場比）最高的 ${S.n} 檔${cap}，${c0 ? "平均分配名單的資金" : `每檔 ${num(100 / S.n, 0)}% 資金`}。</li>${c0 ? `<li>${esc(c0.n)}照它在${esc(bn)}的比重固定持有，目前約 ${pc(c0.w, 0)}，其餘的錢放名單。${esc(bn)}有一半以上是${esc(c0.n)}，如果名單每檔放一樣多，等於重押它會輸給大盤，而這和籌碼無關。比重用當天公司市值估算，和基金公布的數字差不到 1 個百分點。</li><li>調整日先換股，剩下的錢補${esc(c0.n)}；它比基金的比重高出 ${c0.band} 個百分點以上才賣掉多的部分。</li>` : ""}<li>調整日是每月 ${R.anchor} 日起的第一個交易日，選每季的話每三個月一次。總分還在前 ${R.keep}% 的留下，其他賣掉，再從名單補滿。</li><li>其他日子每天檢查，總分輸給 ${R.exit}% 的股票就提前換掉。</li><li>收盤後決定，隔天收盤價買賣。停牌、漲停買不到或跌停賣不掉的，都當作沒成交。</li></ul>`;
@@ -545,7 +546,7 @@ function renderProof(){
 const wOf = () => S.mix.splits[S.split], inMix = () => TRIO.filter(m => wOf()[m] > 0), splitName = (k, x) => TRIO.filter(m => x[m] > 0).map(m => `${mName(m)[0]} ${num(x[m] * 100, 0)}`).join("／") + (x.cn ? "" : "，不買陸股");
 const mixKey = (k = S.split) => `${verKey("tw")}|${pk()}|${k}`, mixBench = "同比重指數";
 function renderMix(){
-  const x = S.mix, r = x.v[mixKey()], f = r.full, w = x.walk?.[S.split], ms = inMix(), tw = S.sum.tw;
+  const x = S.mix, r = x.v[mixKey()], f = r.full, w = x.walk?.v?.[verKey("tw")]?.[S.split], ms = inMix(), tw = S.sum.tw;
   $("asof").textContent = "資料日 " + ms.map(m => `${mName(m)} ${+S.sum[m].asof.slice(5, 7)}/${+S.sum[m].asof.slice(8)}`).join("・");
   const bk = Object.fromEntries(ms.map(m => [m, V(m).book[pk()]])), sells = m => bk[m].held.filter(h => h.s === "sell"), late = ms.filter(m => behind(S.sum[m].asof, m));
   const ns = ms.reduce((a, m) => a + sells(m).length, 0), nb = ms.reduce((a, m) => a + bk[m].buys.length, 0), name = (m, h) => `<span>${esc(m === "us" ? h.c : h.n)} <small class="muted">${m === "us" ? "" : esc(h.c)}</small></span>`;
@@ -573,7 +574,7 @@ function renderMoney(){
   $("capIn").onchange = e => { const v = Math.max(1, +e.target.value || 100); mem.set("capital", v); renderMoney(); };
 }
 function renderMixProof(){
-  const x = S.mix, r = x.v[mixKey()], f = r.full, ms = inMix(), w = x.walk?.[S.split], one1 = x.one[`${verKey("tw")}|${pk()}`], ex = q => (q.ann - q.ann_b), me = `${splitName(S.split, wOf())}，每個市場 ${S.n} 檔（${S.freq === "M" ? "每月" : "每季"}）`;
+  const x = S.mix, r = x.v[mixKey()], f = r.full, ms = inMix(), w = x.walk?.v?.[verKey("tw")]?.[S.split], one1 = x.one[`${verKey("tw")}|${pk()}`], ex = q => (q.ann - q.ann_b), me = `${splitName(S.split, wOf())}，每個市場 ${S.n} 檔（${S.freq === "M" ? "每月" : "每季"}）`;
   $("mixNote").textContent = me;
   const cells = q => `<td><b>${pc(q.ann)}</b></td><td>${pc(q.ann_b)}</td><td><b>${pc(ex(q))}</b></td><td>${pc(q.mdd)}</td><td>${pc(q.mdd_b)}</td><td><b>${pc(q.rdd)}</b></td><td><b>${num(q.ir, 2)}</b></td>`;
   const head = t => `<thead><tr><th class="l">${t}</th><th>年化</th><th>指數</th><th>超額</th><th>最大回檔</th><th>指數</th><th>相對最慘落後</th><th>資訊比率</th></tr></thead>`;

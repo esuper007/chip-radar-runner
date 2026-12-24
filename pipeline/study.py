@@ -229,27 +229,26 @@ def walk(ctx: S.Ctx, Gp: dict, V: dict, slip, split: int) -> tuple[dict, dict]:
     rets = {k: np.nan_to_num(np.r_[0, n[1:] / n[:-1] - 1]) for k, n in navs.items()}
     y0 = int(yr[s0]) + 3
     a = int(np.argmax(yr == y0))
-    out, value = {"from": str(ctx.cal[a].date()), "sets": len(navs)}, {}
-    for crit in ("sharpe", "ann"):
-        x, pick = np.zeros(T), {}
-        for y in range(y0, int(yr[-1]) + 1):
-            past = (np.arange(T) > s0) & (yr < y)
-            best = max(rets, key=lambda k: (rets[k][past].mean() / max(rets[k][past].std(), 1e-9)) if crit == "sharpe" else rets[k][past].mean())
-            pick[str(y)] = list(best)
-            w = yr == y
-            x[w] = rets[best][w]
-        nav = np.full(T, np.nan)
-        nav[a - 1:] = np.cumprod(1 + np.r_[0, x[a:]])
-        value[crit] = nav
-        p = S.perf(ctx, nav, a - 1, T - 1)
-        out[crit] = {**{k: round(p[k], 4) for k in ("ann", "ann_b", "ann_ew", "mdd", "mdd_b", "sharpe", "sharpe_b", "ir", "rdd") if p.get(k) is not None}, "picks": pick}
-    out["rule"] = {}                                       # the present versions over the same years
+    keep = ("ann", "ann_b", "ann_ew", "mdd", "mdd_b", "sharpe", "sharpe_b", "ir", "rdd")
+    short = lambda nav: {k: round(q[k], 4) for q in [S.perf(ctx, np.where(np.arange(T) >= a - 1, nav, np.nan), a - 1, T - 1)] for k in keep if q.get(k) is not None}
+    out, value = {"from": str(ctx.cal[a].date()), "names": {k: (G.GATES[ctx.market].get(k) or MORE[ctx.market][k]).name for k in ks}, "v": {}}, {}
     for vk, (_, keys) in G.VERSIONS[ctx.market].items():
-        p = S.perf(ctx, np.where(np.arange(T) >= a - 1, navs[tuple(k for k in ks if k in keys)], np.nan), a - 1, T - 1)
-        out["rule"][vk] = {k: round(p[k], 4) for k in ("ann", "mdd", "sharpe", "ir", "rdd") if p.get(k) is not None}
-    full = [S.perf(ctx, n, s0, T - 1) for n in navs.values()]
-    out["median"] = round(float(np.median([p["ann"] for p in full])), 4)
-    out["names"] = {k: (G.GATES[ctx.market].get(k) or MORE[ctx.market][k]).name for k in ks}
+        style = G.soft(ctx.market, keys)                   # what makes a version calm is its style: it stays, everything else is chosen again
+        mine = [k for k in navs if all(q in k for q in style)]
+        v = {"sets": len(mine), "rule": short(navs[tuple(k for k in ks if k in keys)])}
+        for crit in ("sharpe", "ann"):
+            x, pick = np.zeros(T), {}
+            for y in range(y0, int(yr[-1]) + 1):
+                past = (np.arange(T) > s0) & (yr < y)
+                best = max(mine, key=lambda k: (rets[k][past].mean() / max(rets[k][past].std(), 1e-9)) if crit == "sharpe" else rets[k][past].mean())
+                pick[str(y)] = list(best)
+                w = yr == y
+                x[w] = rets[best][w]
+            nav = np.full(T, np.nan)
+            nav[a - 1:] = np.cumprod(1 + np.r_[0, x[a:]])
+            value[f"{vk}|{crit}"] = nav
+            v[crit] = {**short(nav), "picks": pick}
+        out["v"][vk] = v
     return out, value
 
 
@@ -358,7 +357,7 @@ def compute(fs, bench, extra: dict | None = None) -> tuple[dict, tuple]:
         res["v"][vk] = v
         log.info("study %s/%s: %d variants", fs.market, vk, len(v["tried"]))
     res["walk"], value = walk(ctx, Gp, V, slip, split)
-    log.info("study %s: %d gate combinations", fs.market, res["walk"]["sets"])
+    log.info("study %s: gate combinations %s", fs.market, {k: v["sets"] for k, v in res["walk"]["v"].items()})
     if fs.market == "tw":
         res["published"] = published_tw(ctx, split, slip)
     if fs.market == "us" and extra:
