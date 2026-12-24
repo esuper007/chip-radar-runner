@@ -119,7 +119,7 @@ VERSIONS = {        # the first one is what the page opens with
     "us": {"core": ("籌碼＋趨勢", ("big", "price"))},
     "cn": {"core": ("籌碼＋趨勢", ("big", "price", "calm", "margin"))},
 }
-VERSION_NOTES = {"tw": {"rev": "不管股價波動大小。報酬較高，落後指數時也落後較多", "calm": "走勢愈平穩，總分愈高。報酬較低，但比較不會大幅落後指數"}}
+VERSION_NOTES = {"tw": {"rev": "不管股價波動大小。報酬較高，落後指數時也落後較多", "calm": "走勢愈平穩，總分愈高。報酬較低，但比較不會大幅落後指數，搭配 20 檔落後更少"}}
 TOP_CAP = {"us": 1000}          # only the largest companies: the free US price history lacks most delisted small caps
 NEED = {"us": "f13_w_chg"}      # stocks without this fact are not ranked
 # adjustment day of the month: right after the data that matters is out (TW revenue by the 10th, US 13F by the 15th)
