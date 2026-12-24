@@ -363,7 +363,8 @@ def trade_stats(ctx: Ctx, sim: Sim, lo: int, hi: int) -> dict:
     if len(r) < 20:
         return {"n": len(r)}
     r, x = np.array(r), np.array(x)
-    return {"n": int(len(r)), "win": float((r > 0).mean()), "beat": float((x > 0).mean()), "avg": float(r.mean()),
+    best = np.sort(r)[-max(1, round(len(r) / 100)):].sum()                 # how much hangs on the best 1% of the trades
+    return {"n": int(len(r)), "top1": float(best / r.sum()) if r.sum() > 0 else None, "win": float((r > 0).mean()), "beat": float((x > 0).mean()), "avg": float(r.mean()),
             "med": float(np.median(r)), "avg_x": float(x.mean()), "avg_win": float(r[r > 0].mean()) if (r > 0).any() else None,
             "avg_loss": float(r[r <= 0].mean()) if (r <= 0).any() else None, "hold": float(np.mean(held))}
 

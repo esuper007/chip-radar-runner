@@ -25,6 +25,7 @@ from .prices import BENCH
 # facts that are tested one by one: (factor, +1 / -1 = the side the literature or common belief calls good)
 FACTS = {
     "tw": [("x_high", 1), ("x_cost", 1), ("vol_60", -1), ("foreign_ratio_chg_60", 1), ("foreign_net_20", 1), ("foreign_net_60", 1),
+           ("small_chg_13w", -1), ("mid_chg_13w", 1), ("holders_chg_13w", -1), ("big1000_chg_13w", 1),
            ("foreign_streak", 1), ("foreign_ratio", 1), ("trust_net_20", 1), ("trust_net_60", 1), ("trust_streak", 1), ("big_flow_20", 1),
            ("big_flow_60", 1), ("dealer_net_20", 1), ("sbl_ratio", -1), ("sbl_dtc", -1), ("sbl_chg_20", -1), ("sbl_sell_20", -1),
            ("short_margin_ratio", 1), ("short_dtc", -1), ("margin_use", -1), ("margin_ratio", -1), ("margin_chg_20", -1),
@@ -39,7 +40,8 @@ LABELS = {
     "x_high": "距一年高點", "x_cost": "高於一年平均成本", "vol_60": "近 60 日波動", "ret_20": "近 20 日漲跌", "turnover_20": "週轉率",
     "foreign_ratio_chg_60": "外資持股比率 60 日變化", "foreign_net_20": "外資 20 日買賣超占股本", "foreign_net_60": "外資 60 日買賣超占股本",
     "foreign_streak": "外資連買天數", "foreign_ratio": "外資持股比率", "trust_net_20": "投信 20 日買賣超占股本", "trust_net_60": "投信 60 日買賣超占股本",
-    "trust_streak": "投信連買天數", "big_flow_20": "外資＋投信 20 日買賣超占成交量", "big_flow_60": "外資＋投信 60 日買賣超占成交量",
+    "small_chg_13w": "10 張以下持股比例一季變化", "mid_chg_13w": "100–400 張持股比例一季變化", "holders_chg_13w": "股東人數一季變化",
+    "big1000_chg_13w": "千張大戶持股比例一季變化", "trust_streak": "投信連買天數", "big_flow_20": "外資＋投信 20 日買賣超占成交量", "big_flow_60": "外資＋投信 60 日買賣超占成交量",
     "dealer_net_20": "自營商（自行買賣）20 日買賣超", "sbl_ratio": "借券賣出餘額占股本", "sbl_dtc": "借券賣出回補天數", "sbl_chg_20": "借券賣出餘額 20 日變化",
     "sbl_sell_20": "借券賣出占成交量", "short_margin_ratio": "券資比（軋空）", "short_dtc": "融券回補天數", "margin_use": "融資使用率", "margin_ratio": "融資餘額占股本",
     "issue_250": "公司一年來增加的股本（扣掉配息和買回）", "margin_chg_20": "融資餘額 20 日變化", "margin_chg_5": "融資餘額 5 日變化", "daytrade_ratio_20": "當沖占成交量",
@@ -54,7 +56,8 @@ LABELS = {
 
 # gates that were considered and left out; the yearly re-choice (walk) may still pick them
 MORE = {
-    "tw": {"retail": G.Gate("散戶沒擠進來", "", (G.Inp("margin_use", -1, "融資使用率", "%", 1, ""),))},
+    "tw": {"inst": G.Gate("外資投信在買", "", (G.Inp("foreign_net_60", 1, "", "", 1, ""), G.Inp("trust_net_60", 1, "", "", 1, ""))),
+           "retail": G.Gate("散戶沒擠進來", "", (G.Inp("margin_use", -1, "融資使用率", "%", 1, ""),))},
     "us": {"short": G.Gate("空方沒盯上", "", (G.Inp("ftd_pct_20", -1, "", "", 1, ""), G.Inp("short_vol_ratio_20", -1, "", "", 1, ""))),
            "insider": G.Gate("內部人買進", "", (G.Inp("insider_buyers_90", 1, "", "", 1, "", zero=True),)), "calm": G.Gate("走勢平穩", "", (G.CALM,))},
     "cn": {"short": G.Gate("空方沒盯上", "", (G.Inp("short_qty_chg_20", -1, "", "", 1, ""),)),
@@ -136,7 +139,15 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
     if ctx.extra.get("core"):
         nm = ctx.fs.meta["name"].get(ctx.codes[ctx.extra["core"][0]], "")
         go(f"不另外放{nm}，{G.N} 檔平均分", f"{fund}有一半以上是{nm}，這樣做等於重押它會輸給大盤", core=False)
+    if ctx.market == "tw":
+        old = G.gate_percentiles(ctx, G.facts(ctx, MORE["tw"]), MORE["tw"]).get("inst")
+        if old is not None:
+            G2 = {**Gp, "big": old}
+            go("籌碼關卡改看外資和投信買超", "原本的籌碼關卡。有了集保資料之後，法人買超沒有額外的幫助", tot_=G.total(ctx, G2, keys, V), buy_=G.all_pass(ctx, G2, keys))
     go("只在調整日賣，平常都不動", "總分掉很多也等到下次調整日。成績差不多時，保留能早一點換掉的規則", exit_=None)
+    for k in G.soft(ctx.market, keys):
+        with np.errstate(all="ignore"):
+            go(f"「{G.GATES[ctx.market][k].name}」也要過關才能買", "會擋掉多頭時的領漲股，落後指數最多的時候也落後更多", buy_=buy & (Gp[k] >= G.PASS))
     known = ctx.extra["buy"] & np.all([np.isfinite(Gp[k]) for k in keys], axis=0)
     go("只看總分，不要求每一關都過", "某一關很差可以靠別關補回來。不同市場、檔數和頻率的結果不一致，差距在統計上不明顯，所以保留比較容易自己檢查的規則", buy_=known)
 
@@ -168,7 +179,7 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
     only = [k for k in keys if k not in ("price", "calm", "rev")]
     if only and len(only) < len(keys):
         go("只看籌碼關卡，不看股價", "單純的籌碼選股", tot_=G.total(ctx, Gp, only, V), buy_=G.all_pass(ctx, Gp, only))
-    more = {"tw": [("margin_use", -1, "加一關：融資使用率低", "一般認為融資多的股票會被斷頭"), ("daytrade_ratio_20", -1, "加一關：當沖比低", "一般認為當沖多代表籌碼亂"),
+    more = {"tw": [("big1000_chg_13w", 1, "加一關：千張大戶持股增加", "最常見的集保用法"), ("margin_use", -1, "加一關：融資使用率低", "一般認為融資多的股票會被斷頭"), ("daytrade_ratio_20", -1, "加一關：當沖比低", "一般認為當沖多代表籌碼亂"),
                    ("issue_250", -1, "加一關：公司沒有增資", "公司自己賣新股票，通常被當成壞消息")],
             "us": [("short_interest_pct", -1, "加一關：空單比例低", "學術研究認為空單多的股票後來較弱"), ("insider_buyers_90", 1, "加一關：內部人買進", "內部人自己掏錢買"),
                    ("vol_60", -1, "加一關：低波動", "回檔會比較小")],
@@ -200,7 +211,7 @@ def _overlay(ctx, nav, s0, want):
 
 
 # ---------------------------------------------------------------- choosing the gates from the past only
-def walk(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> tuple[dict, dict]:
+def walk(ctx: S.Ctx, Gp: dict, V: dict, slip, split: int) -> tuple[dict, dict]:
     """Every January: take the combination of gates with the best result so far (by return, and by return per unit of
     risk), use it for that year. This is the honest answer to 'would you have picked these gates in time?'
     Returns the numbers for the page, and the daily values of both ways of choosing."""
@@ -232,9 +243,10 @@ def walk(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> tuple[dict, d
         value[crit] = nav
         p = S.perf(ctx, nav, a - 1, T - 1)
         out[crit] = {**{k: round(p[k], 4) for k in ("ann", "ann_b", "ann_ew", "mdd", "mdd_b", "sharpe", "sharpe_b", "ir", "rdd") if p.get(k) is not None}, "picks": pick}
-    f = navs[tuple(k for k in ks if k in keys)]
-    p = S.perf(ctx, np.where(np.arange(T) >= a - 1, f, np.nan), a - 1, T - 1)
-    out["rule"] = {k: round(p[k], 4) for k in ("ann", "mdd", "sharpe", "ir", "rdd") if p.get(k) is not None}
+    out["rule"] = {}                                       # the present versions over the same years
+    for vk, (_, keys) in G.VERSIONS[ctx.market].items():
+        p = S.perf(ctx, np.where(np.arange(T) >= a - 1, navs[tuple(k for k in ks if k in keys)], np.nan), a - 1, T - 1)
+        out["rule"][vk] = {k: round(p[k], 4) for k in ("ann", "mdd", "sharpe", "ir", "rdd") if p.get(k) is not None}
     full = [S.perf(ctx, n, s0, T - 1) for n in navs.values()]
     out["median"] = round(float(np.median([p["ann"] for p in full])), 4)
     out["names"] = {k: (G.GATES[ctx.market].get(k) or MORE[ctx.market][k]).name for k in ks}
@@ -345,8 +357,7 @@ def compute(fs, bench, extra: dict | None = None) -> tuple[dict, tuple]:
         v["tried"] = tried(ctx, Gp, V, keys, slip, split)
         res["v"][vk] = v
         log.info("study %s/%s: %d variants", fs.market, vk, len(v["tried"]))
-    main_keys = next(iter(G.VERSIONS[fs.market].values()))[1]
-    res["walk"], value = walk(ctx, Gp, V, main_keys, slip, split)
+    res["walk"], value = walk(ctx, Gp, V, slip, split)
     log.info("study %s: %d gate combinations", fs.market, res["walk"]["sets"])
     if fs.market == "tw":
         res["published"] = published_tw(ctx, split, slip)
