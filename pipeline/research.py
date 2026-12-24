@@ -218,38 +218,95 @@ def study(market: str, *args) -> None:
     run.cmd_study(type("A", (), {"market": market})())
 
 
-def probe(market: str, *args) -> None:
-    """tw: which free official sources reach how far back. Logs field names and counts only."""
+# ---------------------------------------------------------------- free official data that may become a new fact (tw)
+def _months(first: str):
     import datetime as dt
+    m, today = dt.date.fromisoformat(first), dt.date.today()
+    while m <= today:
+        end = (m + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
+        yield m, min(end, today)
+        m = (m + dt.timedelta(days=32)).replace(day=1)
+
+
+def _save(name: str, df: pd.DataFrame) -> None:
+    from pathlib import Path as P
+    P("dist/_research").mkdir(parents=True, exist_ok=True)
+    df.to_parquet(f"dist/_research/{name}.parquet", index=False, compression="zstd")
+    log.info("%s: %d rows, %d days, columns %s", name, len(df), df["date"].nunique(), list(df.columns))
+
+
+def largetraders(market: str, *args) -> None:
+    """期交所 期貨大額交易人未沖銷部位 of every product since 2014, all contract months together: contracts held long and short by the
+    five and ten biggest traders (kind 0) and by the institutions among them (kind 1)."""
     from .common import http_get
-    taifex, twse, tpex = "https://www.taifex.com.tw/cht/3/", "https://www.twse.com.tw/rwd/zh/", "https://www.tpex.org.tw/www/zh-tw/"
-
-    def show(name, url, params, enc="cp950", js=False):
+    out = []
+    for a, b in _months(args[0] if args else "2013-12-01"):
         try:
-            r = http_get(url, params=params, retries=2)
-            if js:
-                x = r.json()
-                t = x.get("tables") or [x]
-                log.info("%s %s: fields %s, %d rows, keys %s", name, sorted(params.values()), (t[0].get("fields") or [])[:20], len(t[0].get("data") or []), list(x)[:12])
-                return
-            rows = [ln.split(",") for ln in r.content.decode(enc, errors="replace").strip().splitlines()]
-            body = [ln for ln in rows[1:] if len(ln) > 5]
-            log.info("%s %s: fields %s, %d rows, %d products, %d days, type %s", name, sorted(params.values()), rows[0][:14], len(body), len({ln[1].strip() for ln in body}), len({ln[0].strip() for ln in body}), r.headers.get("content-type"))
+            r = http_get("https://www.taifex.com.tw/cht/3/largeTraderFutDown", params={"queryStartDate": a.strftime("%Y/%m/%d"), "queryEndDate": b.strftime("%Y/%m/%d")}, retries=3)
         except Exception as e:
-            log.info("%s %s: %s", name, sorted(params.values()), str(e)[:160])
-    for y in (2014, 2017, 2020, 2022, 2023, 2024, 2026):
-        d = dt.date(y, 3, 3)
-        show("large traders", taifex + "largeTraderFutDown", {"queryStartDate": d.strftime("%Y/%m/%d"), "queryEndDate": (d + dt.timedelta(days=7)).strftime("%Y/%m/%d")})
-    for y in (2014, 2018, 2022, 2026):
-        d = dt.date(y, 3, 3)
-        a, b = d.strftime("%Y%m%d"), (d + dt.timedelta(days=4)).strftime("%Y%m%d")
-        show("lending fees", twse + "lending/t13sa710", {"startDate": a, "endDate": b, "response": "json"}, js=True)
-        show("lending fees (old address)", "https://www.twse.com.tw/SBL/t13sa710", {"startDate": a, "endDate": b, "response": "json"}, js=True)
-        show("disposition twse", twse + "announcement/punish", {"startDate": a, "endDate": dt.date(y, 6, 30).strftime("%Y%m%d"), "response": "json"}, js=True)
-        show("disposition tpex", tpex + "bulletin/disposal", {"startDate": d.strftime("%Y/%m/%d"), "endDate": dt.date(y, 6, 30).strftime("%Y/%m/%d"), "response": "json"}, js=True)
+            log.warning("large traders %s: %s", a, type(e).__name__)
+            continue
+        rows = [[c.strip() for c in ln.split(",")] for ln in r.content.decode("cp950", errors="replace").strip().splitlines()[1:]]
+        rows = [x[:10] for x in rows if len(x) >= 10 and x[3] == "999999"]
+        log.info("large traders %s: %d rows, %d products, %d days", a.strftime("%Y-%m"), len(rows), len({x[1] for x in rows}), len({x[0] for x in rows}))
+        out += rows
+    d = pd.DataFrame(out, columns=["date", "product", "name", "month", "kind", "buy5", "sell5", "buy10", "sell10", "oi"]).drop(columns="month")
+    d["date"] = pd.to_datetime(d["date"])
+    for c in ("buy5", "sell5", "buy10", "sell10", "oi"):
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    _save("largetraders", d.drop_duplicates(["date", "product", "kind"], keep="last"))
 
 
-TASKS = {"probe": probe, "study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
+def lendfee(market: str, *args) -> None:
+    """證交所 借券成交明細: shares lent and the fee paid, per stock and day since 2014."""
+    from .common import http_get, num
+    out = []
+
+    def get(a, b):
+        r = http_get("https://www.twse.com.tw/rwd/zh/lending/t13sa710", params={"startDate": a.strftime("%Y%m%d"), "endDate": b.strftime("%Y%m%d"), "response": "json"}, retries=4, timeout=180)
+        return r.json().get("data") or []
+    for a, b in _months(args[0] if args else "2013-12-01"):
+        rows = []
+        for x, y in zip([a, a.replace(day=9), a.replace(day=17), a.replace(day=25)], [a.replace(day=8), a.replace(day=16), a.replace(day=24), b]):
+            if x > b:
+                break
+            try:
+                rows += get(x, min(y, b))
+            except Exception as e:
+                log.warning("lending fees %s: %s", x, type(e).__name__)
+        d = pd.DataFrame([(z[0], str(z[1]).split()[0], str(z[2]).strip(), num(z[3]), num(z[4])) for z in rows if len(z) >= 5], columns=["date", "code", "way", "qty", "fee"]).dropna()
+        d["qf"] = d["qty"] * d["fee"]
+        g = d.groupby(["date", "code"]).agg(qty=("qty", "sum"), qf=("qf", "sum"), top=("fee", "max"), n=("fee", "size")).reset_index()
+        log.info("lending fees %s: %d rows, %d stock days, %d days", a.strftime("%Y-%m"), len(rows), len(g), g["date"].nunique())
+        out.append(g)
+    d = pd.concat(out, ignore_index=True)
+    y = d["date"].str.extract(r"(\d+)\D+(\d+)\D+(\d+)").astype(int)
+    d["date"] = pd.to_datetime(dict(year=y[0] + 1911 * (y[0] < 1911), month=y[1], day=y[2]))
+    _save("lendfee", d)
+
+
+def disposition(market: str, *args) -> None:
+    """處置有價證券: from when to when a stock was matched only every few minutes (both exchanges), since 2014."""
+    from .common import http_json
+    out = []
+    for q in pd.date_range("2013-10-01", pd.Timestamp.today(), freq="QS"):
+        e = q + pd.offsets.QuarterEnd(0)
+        for mk, url, f in (("TWSE", "https://www.twse.com.tw/rwd/zh/announcement/punish", "%Y%m%d"), ("TPEx", "https://www.tpex.org.tw/www/zh-tw/bulletin/disposal", "%Y/%m/%d")):
+            try:
+                x = http_json(url, {"startDate": q.strftime(f), "endDate": e.strftime(f), "response": "json"}, retries=3) or {}
+            except Exception as err:
+                log.warning("disposition %s %s: %s", mk, q.date(), type(err).__name__)
+                continue
+            t = (x.get("tables") or [x])[0]
+            i = 6 if mk == "TWSE" else 5
+            rows = [(str(z[1]), str(z[2]).strip(), str(z[i]), mk) for z in t.get("data") or []]
+            log.info("disposition %s %s: %d rows", mk, q.date(), len(rows))
+            out += rows
+    d = pd.DataFrame(out, columns=["date", "code", "period", "market"])
+    _save("disposition", d)
+
+
+TASKS = {"largetraders": largetraders, "lendfee": lendfee, "disposition": disposition, "study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
 
 
 def main() -> None:
