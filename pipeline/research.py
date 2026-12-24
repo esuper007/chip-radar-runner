@@ -218,7 +218,38 @@ def study(market: str, *args) -> None:
     run.cmd_study(type("A", (), {"market": market})())
 
 
-TASKS = {"study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
+def probe(market: str, *args) -> None:
+    """tw: which free official sources reach how far back. Logs field names and counts only."""
+    import datetime as dt
+    from .common import http_get
+    taifex, twse, tpex = "https://www.taifex.com.tw/cht/3/", "https://www.twse.com.tw/rwd/zh/", "https://www.tpex.org.tw/www/zh-tw/"
+
+    def show(name, url, params, enc="cp950", js=False):
+        try:
+            r = http_get(url, params=params, retries=2)
+            if js:
+                x = r.json()
+                t = x.get("tables") or [x]
+                log.info("%s %s: fields %s, %d rows, keys %s", name, sorted(params.values()), (t[0].get("fields") or [])[:20], len(t[0].get("data") or []), list(x)[:12])
+                return
+            rows = [ln.split(",") for ln in r.content.decode(enc, errors="replace").strip().splitlines()]
+            body = [ln for ln in rows[1:] if len(ln) > 5]
+            log.info("%s %s: fields %s, %d rows, %d products, %d days, type %s", name, sorted(params.values()), rows[0][:14], len(body), len({ln[1].strip() for ln in body}), len({ln[0].strip() for ln in body}), r.headers.get("content-type"))
+        except Exception as e:
+            log.info("%s %s: %s", name, sorted(params.values()), str(e)[:160])
+    for y in (2014, 2017, 2020, 2022, 2023, 2024, 2026):
+        d = dt.date(y, 3, 3)
+        show("large traders", taifex + "largeTraderFutDown", {"queryStartDate": d.strftime("%Y/%m/%d"), "queryEndDate": (d + dt.timedelta(days=7)).strftime("%Y/%m/%d")})
+    for y in (2014, 2018, 2022, 2026):
+        d = dt.date(y, 3, 3)
+        a, b = d.strftime("%Y%m%d"), (d + dt.timedelta(days=4)).strftime("%Y%m%d")
+        show("lending fees", twse + "lending/t13sa710", {"startDate": a, "endDate": b, "response": "json"}, js=True)
+        show("lending fees (old address)", "https://www.twse.com.tw/SBL/t13sa710", {"startDate": a, "endDate": b, "response": "json"}, js=True)
+        show("disposition twse", twse + "announcement/punish", {"startDate": a, "endDate": dt.date(y, 6, 30).strftime("%Y%m%d"), "response": "json"}, js=True)
+        show("disposition tpex", tpex + "bulletin/disposal", {"startDate": d.strftime("%Y/%m/%d"), "endDate": dt.date(y, 6, 30).strftime("%Y/%m/%d"), "response": "json"}, js=True)
+
+
+TASKS = {"probe": probe, "study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd}
 
 
 def main() -> None:
