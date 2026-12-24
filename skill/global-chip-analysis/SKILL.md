@@ -84,7 +84,7 @@ r = next(r for r in rows if r['c'] == '2330'); ver = next(iter(s['v']))
 ## 6. 更新資料
 
 - `dist` 每天由 GitHub 自動重算，常晚幾小時。儀表板頁面在每個月換股的早上自動更新並通知使用者，其他日子停在上次更新的資料，不影響照著做。
-- 使用者說「更新籌碼雷達」時，照 runner repo 的 `scripts/task.md` 步驟 2 到 6 做一次。
+- 使用者說「更新籌碼雷達」時，照 runner repo 的 `scripts/task.md` 步驟 2 到 6 做一次，第 3 步用 `refresh`。
 - 只重算單一市場：
   ```bash
   gh api -X POST repos/esuper007/chip-radar-runner/actions/workflows/market-daily.yml/dispatches -f ref=main -f 'inputs[market]=tw'
