@@ -107,7 +107,7 @@ ul.plain{margin:6px 0 0;padding-left:1.2em;font-size:14px;max-width:80ch} ul.pla
 table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
 th{background:var(--sunk);text-align:right;font-weight:600;font-size:13px;padding:7px 9px;border-bottom:1.5px solid var(--rule);white-space:nowrap}
 td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
-.tight th,.tight td{padding-left:5px;padding-right:5px}
+@media(min-width:900px){.tight th,.tight td{padding-left:5px;padding-right:5px}}
 th.l,td.l{text-align:left}
 tbody tr[data-c]{cursor:pointer}
 tbody tr[data-c]:hover td{background:var(--accent-soft)}
@@ -122,8 +122,9 @@ tr.me td{background:var(--accent-soft);font-weight:600}
 .gv.x{background:var(--warn-soft);border-radius:2px;padding:2px 7px;margin-right:-7px} .gv.x i{color:var(--warn)} .lights .gv{margin-right:0}
 .lights{display:flex;gap:4px 6px;flex-wrap:wrap}
 .gl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:8px 22px;margin:0 0 14px;font-size:13.5px}
+@media(min-width:1000px){.gl{grid-template-columns:repeat(var(--c),minmax(0,1fr))}}
 .gl dt{font-weight:600} .gl dd{margin:0;color:var(--muted);line-height:1.5}
-@media(max-width:520px){.gl{gap:4px}.gl>div{display:grid;grid-template-columns:5.4em minmax(0,1fr);gap:8px}}
+@media(max-width:520px){.gl{gap:4px}.gl>div{display:grid;grid-template-columns:6.2em minmax(0,1fr);gap:8px}}
 .mini{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:0 26px}
 .mini button{display:flex;justify-content:space-between;gap:10px;align-items:baseline;border:0;border-bottom:1px solid var(--line);background:none;padding:8px 4px;text-align:left;min-height:42px;font-size:14px}
 .mini button:hover{background:var(--accent-soft)}
@@ -398,8 +399,8 @@ function renderBuy(){
   const s = sum(), v = V(); for (const k of ["buy", "model", "avoid", "proof"]) $(k).hidden = !v; $("rank").hidden = !!v; if (!v) return;
   const b = v.book[pk()], held = new Map(b.held.map(h => [h.c, h])), R = s.rule, list = v.list[S.n], c0 = R.core, r2 = c0 && rowOf(c0.c), out = (v.left?.[S.n] || []).slice(0, 8);
   $("buyT").textContent = `買進名單 ${list.length} 檔`; $("buyNote").textContent = `${freeName() ? "要過的關卡都過的" : "每一關都過的"}有 ${v.n_pass} 檔，取總分最高的，${caps(R)}${c0 ? `。${c0.n}另外照${R.bench.name}的比重放，不占名額` : ""}`;
-  $("buyBody").innerHTML = `<dl class="gl">${v.gates.map(k => `<div><dt>${esc(s.gates[k].name)}</dt><dd>${esc(s.gates[k].ask)}${role(k)}</dd></div>`).join("")}</dl>
-    <table class="cards"><thead><tr><th class="l">名次</th><th class="l">股票</th><th>收盤</th><th>總分</th><th>5 日變化</th><th>20 日變化</th>${gateTh()}<th class="l">模型買進</th><th></th></tr></thead><tbody>${r2 ? `<tr class="me" data-c="${esc(c0.c)}" tabindex="0"><td class="l hidesm">—</td><td class="l stk">${stk(r2)}</td><td class="px">${price(r2)}</td><td class="tot" data-l="總分">${kOf(r2) ?? "—"}</td><td class="hidesm">${dtxt(diff(r2, 2))}</td><td class="hidesm">${dtxt(diff(r2, 3))}</td>${gateTd(r2)}<td class="l nw" data-l="放">約 ${pc(c0.w, 0)}</td><td class="st">${starBtn(c0.c)}</td></tr>` : ""}${list.map((c, i) => { const r = rowOf(c); if (!r) return "";
+  $("buyBody").innerHTML = `<dl class="gl" style="--c:${v.gates.length > 5 ? Math.ceil(v.gates.length / 2) : v.gates.length}">${v.gates.map(k => `<div><dt>${esc(s.gates[k].name)}</dt><dd>${esc(s.gates[k].ask)}${role(k)}</dd></div>`).join("")}</dl>
+    <table class="cards${v.gates.length > 6 ? " tight" : ""}"><thead><tr><th class="l">名次</th><th class="l">股票</th><th>收盤</th><th>總分</th><th>5 日變化</th><th>20 日變化</th>${gateTh()}<th class="l">模型買進</th><th></th></tr></thead><tbody>${r2 ? `<tr class="me" data-c="${esc(c0.c)}" tabindex="0"><td class="l hidesm">—</td><td class="l stk">${stk(r2)}</td><td class="px">${price(r2)}</td><td class="tot" data-l="總分">${kOf(r2) ?? "—"}</td><td class="hidesm">${dtxt(diff(r2, 2))}</td><td class="hidesm">${dtxt(diff(r2, 3))}</td>${gateTd(r2)}<td class="l nw" data-l="放">約 ${pc(c0.w, 0)}</td><td class="st">${starBtn(c0.c)}</td></tr>` : ""}${list.map((c, i) => { const r = rowOf(c); if (!r) return "";
     const h = held.get(c); return `<tr data-c="${esc(c)}" tabindex="0"><td class="l hidesm">${i + 1}</td><td class="l stk">${stk(r)}</td><td class="px">${price(r)}</td><td class="tot" data-l="總分">${kOf(r) ?? "—"}</td><td class="hidesm">${dtxt(diff(r, 2))}</td><td class="hidesm">${dtxt(diff(r, 3))}</td>${gateTd(r)}<td class="l nw" data-l="模型">${h ? `${+h.d.slice(5, 7)}/${+h.d.slice(8)} <span class="${tone(h.r)}">${sg(h.r)}</span>` : `<span class="muted">未持有</span>`}</td><td class="st">${starBtn(c)}</td></tr>`; }).join("")}</tbody></table>
     <p class="small" style="margin-top:10px">分數是和全市場比的百分位：總分 97 代表贏過 97% 的股票，每一關 50 分以上算過關（✓）${v.gates.filter(k => floorOf(k) !== 50).map(k => `，「${esc(s.gates[k].name)}」${floorOf(k)} 分以上就算`).join("")}。${freeName() ? `「${esc(freeName())}」只影響名次，沒到 50 分也可以買。` : ""}名單每天收盤後更新。</p>
     ${out.length ? `<p class="small" style="margin-top:6px">總分夠高、但這次沒列入：${out.map(([c, w]) => `<button class="tick" data-open="${esc(c)}">${esc(S.m === "us" ? c : rowOf(c)?.n || c)}</button>（${WHY[w]}）`).join("、")}。</p>` : ""}`;
