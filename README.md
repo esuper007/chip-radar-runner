@@ -87,5 +87,5 @@ claude.ai 儀表板「籌碼雷達」
 | `pipeline/quality.py` | 資料檢查 |
 | `pipeline/store.py` | Release 歷史資料存取（多個工作同時寫入時會安全合併） |
 | `scripts/sync.py`、`scripts/daily_task.md` | 更新儀表板：觸發更新、整理要上傳的檔案、產生提醒，以及完整步驟 |
-| `dashboard/index.html` | 儀表板頁面原始碼 |
+| `dashboard/index.html` | 儀表板頁面原始碼。下單清單的股數在頁面上計算，用 `summary.js` 的 `px`（名單股票的收盤價）和 `mix/summary.js` 的匯率 |
 | `tests/` | `python -m pytest tests` |
