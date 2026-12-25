@@ -128,6 +128,16 @@ def _factor_set(a, m, st):
     return fs
 
 
+def own_variables(fs, res) -> dict | None:
+    """The page 個股最佳化: every stock against its own history (pipeline/own.py). The market's rule is its first version."""
+    from . import own
+    ctx, raw = res["ctx"], fs.raw
+    f = {k: v.values for k, v in fs.factors.items() if k in own.VARS and v.shape == ctx.px.shape}
+    if "x_cost" in res["V"]:
+        f["x_cost"] = res["V"]["x_cost"]
+    return own.compute(ctx, f, raw["value20"].values, raw["mcap"].values if "mcap" in raw else None, next(iter(res["versions"].values()))["rank"], ctx.extra.get("block"))
+
+
 def cmd_build(a):
     """Today's gates, buy list, model portfolio and results -> dist/<market>/."""
     from . import closed, gates, live, output, quality
@@ -157,9 +167,15 @@ def cmd_build(a):
             st.push()                      # keep the day's list even if publishing fails later
         except Exception:
             log.exception("live record failed")
+    ow = None
+    if res:
+        try:
+            ow = own_variables(fs, res)
+        except Exception:                  # the lists do not depend on it
+            log.exception("own variables failed")
     p = out_dir / "study.json"
     study = json.loads(p.read_text()) if p.exists() else None
-    log.info("build done: %s", output.write(fs, res, freshness, qrep, lv, study, fx_series(st) if a.market == "tw" else None))
+    log.info("build done: %s", output.write(fs, res, freshness, qrep, lv, study, fx_series(st) if a.market == "tw" else None, ow))
 
 
 def cmd_study(a):

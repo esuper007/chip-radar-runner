@@ -3,6 +3,7 @@
   summary.js     the rule, its results, today's buy list, the model portfolio, market chip series, data checks
   screen.js      one row per stock: gates, totals, verdict inputs, raw chip facts
   series_<n>.js  per-stock history for the charts (daily price and total, weekly chip facts), sharded by code
+  own.js         the variables that suit each stock, whether that had worked, and what they say today (pipeline/own.py)
   nav.json       daily value of every version of the rule, the fund and the exchange rates: input of pipeline/mix.py, not for the page
 """
 from __future__ import annotations
@@ -104,10 +105,10 @@ def write_nav(path: Path, cal: pd.DatetimeIndex, series: dict, bench: np.ndarray
     dump(path, {"d": [str(x.date()) for x in cal[s0:]], "v": {k: [_r(x, 5) for x in v[s0:] / v[s0]] for k, v in series.items()}, "b": [_r(x, 5) for x in b], **more})
 
 
-def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live: dict | None, study: dict | None, fx: dict | None = None) -> dict:
+def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live: dict | None, study: dict | None, fx: dict | None = None, own: dict | None = None) -> dict:
     out_dir, mk = DIST / fs.market, fs.market
     _pct = G.points
-    clean(out_dir, {"summary.js", "screen.js", "study.json", "nav.json", "walk_nav.json"} | {f"series_{i}.js" for i in range(SHARDS)})
+    clean(out_dir, {"summary.js", "screen.js", "own.js", "study.json", "nav.json", "walk_nav.json"} | {f"series_{i}.js" for i in range(SHARDS)})
     T = len(fs.calendar) - 1
     t = fs.calendar[T]
     alive = fs.price.iloc[-5:].notna().any()
@@ -214,6 +215,8 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
         write_nav(out_dir / "nav.json", fs.calendar, {f"{vk}|{k}": x for vk, v in res["versions"].items() for k, x in v["nav"].items()}, res["ctx"].bench,
                   turnover={f"{vk}|{k}": p["turnover"] for vk, v in res["versions"].items() for k, p in v["perf"].items()}, **({"fx": fx} if fx else {}))
     summary["alerts"] = {"asof": str(t.date()), "data": _failed(quality)}              # for the reminder of the scheduled task
+    if own:
+        dump(out_dir / "own.js", own)
     dump(out_dir / "summary.js", summary)
     return {"rows": len(rows), "asof": str(t.date())}
 
