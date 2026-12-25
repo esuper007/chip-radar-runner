@@ -909,7 +909,7 @@ $("dlgOk").onclick = () => { if (!stay) $("dlg").hidden = true; job?.(); };
 /* starts the scheduled task that updates this page; where a view cannot do that, the sentence for Claude does the same */
 async function update(b){
   const t = b.textContent, say = (x, off) => { b.textContent = x; b.disabled = off; }; say("送出中…", true);
-  try { if (!S.mcp) throw {code: "no_view"}; await S.mcp.callTool("Claude Code Remote", "fire_trigger", {trigger_id: TRIGGER, text: "現在更新"}); say("已開始，好了會通知你", true); }
+  try { if (!S.mcp) throw {code: "no_view"}; await S.mcp.callTool("Claude Code Remote", "fire_trigger", {trigger_id: TRIGGER, text: "現在更新"}); say("已開始，約 10 到 20 分鐘", true); }
   catch (e){ say(t, false); const c = e?.code; dialog("這裡沒辦法直接更新", `<p>${c === "no_view" ? "這個檢視不能啟動更新。" : c === "server_not_connected" || c === "needs_reauth" ? "要先在 claude.ai 的連接器設定連接 Claude Code Remote。" : c === "not_in_manifest" || c === "approval_required" ? "要先允許這個頁面啟動更新，再按一次並選擇允許。" : "啟動失敗。"}</p><p style="margin-top:8px">也可以跟 Claude 說「更新籌碼雷達」，結果一樣。</p>`, "複製「更新籌碼雷達」", () => copy($("dlgOk"), "更新籌碼雷達"), true); $("dlgNo").textContent = "關閉"; }
 }
 /* links that open Google Calendar with the entry filled in: a page here cannot save a file */
@@ -917,7 +917,7 @@ $("btnSync").onclick = () => {
   menu(false);
   const ms = (S.mix ? inMix() : TRIO).filter(m => V(m)), z = (d, h) => new Date(Date.parse(d) + h * 36e5).toISOString().replace(/[-:]|\.000/g, "");
   const link = x => `https://calendar.google.com/calendar/render?action=TEMPLATE&ctz=Asia/Taipei&dates=${z(x.day, .5)}/${z(x.day, 1)}&text=${encodeURIComponent(`籌碼雷達：${x.who.join("、")}換股`)}&details=${encodeURIComponent("打開頁面，第一屏會列出賣哪檔、買哪檔、幾股、幾點前：https://claude.ai/artifact/TR1wdSdupeQtdjmJ9PsaoF\n單子還沒出來，就按「現在更新」。")}`;
-  dialog("資料什麼時候更新", `<p>每個月換股的早上自動更新，8 點半左右把單子傳到你手機。</p>${ms.length ? `<ul class="cal">${swaps(ms).map(x => `<li><span><b>${day(x.day)}</b>${x.who.join("、")}${x.full ? "換股" : "看一次"}</span><a href="${esc(link(x))}" target="_blank" rel="noopener">加到行事曆</a></li>`).join("")}</ul>` : ""}<ul class="plain"><li>其他日子不用更新，也不用每天看。回測 11 年，只在換股日看，年化比每天看少 0.7 個百分點。</li><li>手機沒收到通知，先看 Claude App 的通知有沒有打開。</li><li>想看最新的數字，按「現在更新」，約 10 到 20 分鐘。</li></ul>`, "現在更新", () => update($("dlgOk")), true);
+  dialog("資料什麼時候更新", `<p>每個月換股的早上自動更新，8 點半左右把單子傳到你手機。</p>${ms.length ? `<ul class="cal">${swaps(ms).map(x => `<li><span><b>${day(x.day)}</b>${x.who.join("、")}${x.full ? "換股" : "看一次"}</span><a href="${esc(link(x))}" target="_blank" rel="noopener">加到行事曆</a></li>`).join("")}</ul>` : ""}<ul class="plain"><li>其他日子不用更新，也不用每天看。回測 11 年，只在換股日看，年化比每天看少 0.7 個百分點。</li><li>想看最新的數字，按「現在更新」，過 10 到 20 分鐘再重新整理頁面。</li><li>你正在用 Claude 的時候，手機不會跳通知。沒在用也沒收到，先看 Claude App 的通知有沒有打開。</li></ul>`, "現在更新", () => update($("dlgOk")), true);
   $("dlgNo").textContent = "關閉";
 };
 
