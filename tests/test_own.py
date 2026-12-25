@@ -64,13 +64,13 @@ def test_only_stocks_with_a_record_get_advice():
     ctx, f, v, rule = market(2, edge=np.arange(30))
     out = own.compute(ctx, f, v, None, rule)
     st = {c: x[0] for c, x in out["rows"].items()}
-    ok = [int(c) - 1000 < 30 for c, s in st.items() if s in ("buy", "sell", "hold")]
+    ok = [int(c) - 1000 < 30 for c, s in st.items() if s in ("buy", "sell", "hold", "doubt")]
     assert sum(ok) >= 20 and np.mean([st[str(1000 + i)] == "fail" for i in range(30, N)]) > .6
     for c, (s, k, r, rec, used, mine) in out["rows"].items():
         if s == "buy":
-            assert k >= 70 and r >= 70
+            assert k >= 70 and r >= 70 and not (rec[0] >= own.SAID and rec[1] <= 0)
         if s == "sell":
-            assert k < 50 and r < 40
+            assert k < 50 and r < 40 and not (rec[2] >= own.SAID and rec[3] >= 0)
         assert len(mine) <= 3 and len({m[0] for m in mine}) == len(mine)
 
 
