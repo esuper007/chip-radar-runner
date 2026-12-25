@@ -9,7 +9,8 @@ day, and a stock only gets a buy or sell when its own scores did better than cha
   peers   the slope of the whole market, moved towards the stock's industry and size
   shrunk  the stock's own slope counts for as much as stocks really differ from each other (empirical Bayes)
   score   the eight variables with the strongest shrunk slopes, added up; as a percentile of the day
-  advice  buy when the score and the market's gate total are both in the best 30%, sell when both are weak; see `today`
+  advice  buy when the score and the market's gate total are both in the best 30%, sell when both are weak, and
+          neither when the same advice was wrong on this stock before (`honest`)
 
 Tested on 2026-12-26 (see TESTED): choosing for each stock from its own history alone did not carry over to the next year in any
 market, and stocks did not differ in a lasting way. The market's rule stayed the better guide, which is why it has to agree.
@@ -27,6 +28,7 @@ TOP = 8                  # variables in a stock's score
 FIRST = 2019             # first year that is scored without having been seen
 MIN_WEEKS = 104          # history a slope needs
 RECORD = 52              # scored weeks a stock's record needs
+SAID = 8                 # weeks of the same advice before it is judged
 PASS_T = 1.0             # the record passes from this t value on
 BUY, SELL_OWN, SELL_RULE = 0.70, 0.50, 0.40
 WIN, WIN_MIN = 156, 52   # weeks of "its own last three years"
@@ -220,6 +222,17 @@ def signals(sc: np.ndarray, rule: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         return (sc >= BUY) & (rule >= BUY), (sc < SELL_OWN) & (rule < SELL_RULE)
 
 
+def honest(D: Data, sig: np.ndarray, sign: int) -> np.ndarray:
+    """A stock on which the same advice was wrong on average so far (after at least SAID weeks of it) does not get it again.
+    Every row only counts advice whose outcome was known by then."""
+    v = np.clip(D.y[H], -1, 3)
+    m = sig & D.buy & np.isfinite(v)
+    n = np.vstack([np.zeros((1, m.shape[1])), np.cumsum(m, axis=0)])
+    s = np.vstack([np.zeros((1, m.shape[1])), np.cumsum(np.where(m, v, 0), axis=0)])
+    k = np.array([D.known(i) for i in range(len(D.w))])
+    return ~((n[k] >= SAID) & (s[k] * sign <= 0))
+
+
 def passed(D: Data, sc: np.ndarray, y: int) -> tuple[np.ndarray, np.ndarray]:
     """On the first day of year y: which stocks have a record, and for which of them their own score had worked."""
     row = int(np.flatnonzero(D.year == y)[0])
@@ -240,6 +253,7 @@ def evidence(D: Data, sc: np.ndarray) -> dict:
         a, b = passed(D, sc, y)
         has[D.year == y], ok[D.year == y] = a, b
     up, dn = signals(sc, D.rule)
+    up, dn = up & honest(D, up, 1), dn & honest(D, dn, -1)
     has &= D.buy
     out = {"from": ys[0], "to": ys[-1], "share": round(float((ok & has).sum() / max(has.sum(), 1)), 3)}
     for nm, m in (("pass", has & ok), ("fail", has & ~ok)):
@@ -271,6 +285,7 @@ def compute(ctx, factors: dict, value20: np.ndarray, size: np.ndarray | None, ru
     has, good = passed(D, sc, y)
     up, dn = signals(sc, D.rule)
     top, i = best(res), len(D.w) - 1
+    hu, hd = honest(D, up, 1)[i], honest(D, dn, -1)[i]
     T = np.stack([np.abs(np.nan_to_num(r["t"])) for r in res])
     mine = np.argsort(-T, axis=0, kind="stable")
     pt = lambda x: None if not np.isfinite(x) else min(99, int(float(x) * 100 + 1e-6))
@@ -297,10 +312,10 @@ def compute(ctx, factors: dict, value20: np.ndarray, size: np.ndarray | None, ru
             rec += [int(m.sum()), round(float(v20[m, j].mean()), 4) if m.any() else None]
         bl = bool(block is not None and block[-1, j])
         can = bool(D.buy[i, j]) and not bl
-        st = "none" if not has[j] else "fail" if not good[j] else "sell" if dn[i, j] else "buy" if up[i, j] and can else "hold"
+        st = "none" if not has[j] else "fail" if not good[j] else ("sell" if hd[j] else "doubt") if dn[i, j] else ("buy" if hu[j] else "doubt") if up[i, j] and can else "hold"
         rows[str(ctx.codes[j])] = [st, pt(sc[i, j]), pt(D.rule[i, j]), rec, used, own]
     ev = evidence(D, sc)
-    log.info("own %s: %d stocks, %d variables, %d passed, %d buy, %d sell", ctx.market, len(rows), len(names), sum(r[0] in ("buy", "sell", "hold") for r in rows.values()),
+    log.info("own %s: %d stocks, %d variables, %d passed, %d buy, %d sell", ctx.market, len(rows), len(names), sum(r[0] in ("buy", "sell", "hold", "doubt") for r in rows.values()),
              sum(r[0] == "buy" for r in rows.values()), sum(r[0] == "sell" for r in rows.values()))
     return {"asof": str(ctx.cal[-1].date()), "year": y, "vars": [[VARS[k][0], VARS[k][1]] for k in names], "own": round(float(np.mean([r["own"] for r in res])), 3),
             "tested": {**{k: v for k, v in TESTED.items() if not isinstance(v, dict)}, **TESTED.get(ctx.market, {})}, "evidence": ev, "rows": rows}
