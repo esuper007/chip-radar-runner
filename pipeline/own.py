@@ -55,6 +55,9 @@ VARS = {
     "t_bias22": ("月線乖離", "tech"), "t_bias50": ("50 日線乖離", "tech"), "t_bias120": ("半年線乖離", "tech"), "t_bias240": ("年線乖離", "tech"), "t_align": ("均線多頭排列", "tech"),
     "t_rsi": ("RSI（14 日）", "tech"), "t_high": ("距一年高點", "tech"), "t_low": ("高於一年低點", "tech"), "t_vol": ("成交值放大", "tech"),
 }
+# Both ways of choosing were tested on 2019-2026 (rank correlation with the next 20 sessions, own history only / own + peers):
+# tw 0.018 / 0.008 (no clear difference; the top fifth is better with peers), cn 0.053 / 0.092, us 0.000 / -0.024. Every market uses its winner.
+ALONE = ("us",)
 ZERO = ("sbl_dtc", "short_dtc", "sbl_ratio")        # no record means none
 
 # what "find the best rule for every stock" would have earned: each January the best of all single-variable rules by its past
@@ -121,6 +124,7 @@ class Data:
 
     def __init__(self, ctx, factors: dict, value20: np.ndarray, size: np.ndarray | None, rule: np.ndarray):
         self.w = w = weeks(ctx.cal)
+        self.alone = ctx.market in ALONE
         self.year = ctx.cal[w].year.values
         self.ok, self.buy, self.ind = ctx.ok[w], ctx.extra["buy"][w], np.asarray(ctx.ind)
         self.rule = rule[w]
@@ -182,13 +186,15 @@ def fit(D: Data, row: int) -> list[dict]:
                 gv = 4 / (1 / np.maximum(se2[m], 1e-12)).sum()       # stocks of a group move together: four times the naive error
                 peers[q] += ((wt[m] * b0[m]).sum() / wt[m].sum() - g) * (tau2 / (tau2 + gv))
         own = np.where(good, tau2 / (tau2 + np.where(good, se2, 1.0)), 0.0) if tau2 else np.zeros(N)
-        out.append({"kind": kind, "k": k, "b": b, "t": b / np.sqrt(se2), "peers": peers, "use": own * b0 + (1 - own) * peers, "own": float(own[good].mean())})
+        t = b / np.sqrt(se2)
+        use = b0 if D.alone else own * b0 + (1 - own) * peers
+        out.append({"kind": kind, "k": k, "b": b, "t": t, "peers": peers, "use": use, "rank": np.abs(np.nan_to_num(t) if D.alone else use), "own": 1.0 if D.alone else float(own[good].mean())})
     return out
 
 
 def best(res: list[dict]) -> np.ndarray:
-    """Indices of the variables with the strongest shrunk slope, per stock (TOP x codes)."""
-    return np.argsort(-np.abs(np.stack([r["use"] for r in res])), axis=0, kind="stable")[:TOP]
+    """Indices of the variables that count most, per stock (TOP x codes): the strongest shrunk slope, or the surest own slope where peers are left out."""
+    return np.argsort(-np.stack([r["rank"] for r in res]), axis=0, kind="stable")[:TOP]
 
 
 def score(D: Data, res: list[dict], rows: np.ndarray) -> np.ndarray:
@@ -317,5 +323,5 @@ def compute(ctx, factors: dict, value20: np.ndarray, size: np.ndarray | None, ru
     ev = evidence(D, sc)
     log.info("own %s: %d stocks, %d variables, %d passed, %d buy, %d sell", ctx.market, len(rows), len(names), sum(r[0] in ("buy", "sell", "hold", "doubt") for r in rows.values()),
              sum(r[0] == "buy" for r in rows.values()), sum(r[0] == "sell" for r in rows.values()))
-    return {"asof": str(ctx.cal[-1].date()), "year": y, "vars": [[VARS[k][0], VARS[k][1]] for k in names], "own": round(float(np.mean([r["own"] for r in res])), 3),
+    return {"asof": str(ctx.cal[-1].date()), "year": y, "alone": D.alone, "vars": [[VARS[k][0], VARS[k][1]] for k in names], "own": round(float(np.mean([r["own"] for r in res])), 3),
             "tested": {**{k: v for k, v in TESTED.items() if not isinstance(v, dict)}, **TESTED.get(ctx.market, {})}, "evidence": ev, "rows": rows}
