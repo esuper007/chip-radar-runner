@@ -86,3 +86,13 @@ def test_level_only_looks_back(t):
     y = x.copy()
     y[t + 1:] = 9
     assert np.allclose(own.own_level(x)[:t + 1], own.own_level(y)[:t + 1], equal_nan=True)
+
+
+def test_the_us_market_looks_at_the_stock_alone():
+    ctx, f, v, rule = market(2, edge=np.arange(30))
+    ctx.market = "us"
+    D = own.Data(ctx, f, v, None, rule)
+    r = own.fit(D, len(D.w) - 1)[0]
+    np.testing.assert_allclose(r["use"], np.nan_to_num(r["b"]))
+    np.testing.assert_allclose(r["rank"], np.abs(np.nan_to_num(r["t"])))
+    assert own.compute(ctx, f, v, None, rule)["alone"] is True
