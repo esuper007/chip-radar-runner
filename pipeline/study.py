@@ -6,7 +6,7 @@
   states     what happened after a stock stood in the best 5%, 15%, 40% ... of the market
   tried      other ways of doing it (market timing, trailing stops, more gates ...) with the same costs
   walk       the gates chosen again every January from past years only: what can be expected of the choosing itself
-  published  the three published chip strategies re-run on our own data and costs (Taiwan), comparable funds (US)
+  published  the published chip strategies and the three strongest public strategies of the same kind (`public_tw`), re-run on our own data and costs (Taiwan), comparable funds (US)
 
 Everything is measured after costs, with orders at the close of the session after the signal.
 """
@@ -122,10 +122,11 @@ def facts_table(ctx: S.Ctx, V: dict, split: int, h: int = 60) -> list[dict]:
 
 
 # ---------------------------------------------------------------- other ways of doing it
-def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
+def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int, vk: str | None = None) -> list[dict]:
     R, px, own = ctx.fs.raw, np.where(np.isfinite(ctx.px), ctx.px, np.nan), G.GATES[ctx.market]
     tot, buy = G.total(ctx, Gp, keys, V), G.all_pass(ctx, Gp, keys)
     rows: list = []
+    base = G.how(ctx, V, keys, vk)
 
     def add(name, why, sims, navs=None):
         navs, s0, T = navs or [x.nav for x in sims], max(x.start for x in sims), len(ctx.cal) - 1
@@ -133,7 +134,10 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
         rows.append({"name": name, "why": why, "cost": round(float(np.mean([x.cost for x in sims])), 4), **{k: full.get(k) for k in ("ann", "mdd", "sharpe", "ir", "rdd")}, "oos": oos.get("ann")})
 
     def go(name, why, tot_=tot, buy_=buy, **kw):
-        sims, _, s0 = G.run(ctx, tot_, buy_, "M", slip=slip, **kw)
+        way = {**base, **kw}
+        if kw.get("bad") is not None and base["bad"] is not None:
+            way["bad"] = kw["bad"] | base["bad"]
+        sims, _, s0 = G.run(ctx, tot_, buy_, "M", slip=slip, **way)
         add(name, why, sims)
         return sims, s0
     sims, s0 = go("現在的規則", "")
@@ -143,6 +147,10 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
         go(f"不另外放{nm}，{G.N} 檔平均分", f"{fund}有一半以上是{nm}，這樣做等於重押它會輸給大盤", core=False)
     go("漲很多的股票不減碼", "少數大漲的股票占比會愈來愈大，一反轉就拖累全部。台股最慘的一次落後就是這樣來的", grow=None)
     go("不限制同一個題材", "官方產業分類常把同一個題材拆成好幾個產業，只限制產業擋不住", kin=None)
+    if base["bad"] is not None:
+        go("不看營收趨勢", "近 3 個月平均營收低於 12 個月平均，也照買、不提前賣", bad=None)
+    if base["exit_"] != G.EXIT:
+        go(f"總分輸給 {round((1 - G.EXIT) * 100)}% 的股票才提前換", "晚一點賣", exit_=G.EXIT)
     if ctx.extra.get("block") is not None:
         go("處置中的股票也買", "處置期間每隔幾分鐘才撮合一次，還要先付款。回測可以成交，實際很難照價買到", buy_=G.all_pass(ctx, Gp, keys, block=False))
     if any(own[k].weight > 1 for k in keys):
@@ -183,7 +191,7 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int) -> list[dict]:
     add(f"一半資金改買{fund}", "最簡單的降低相對風險做法，但多賺的部分也少一半", sims, [half(r) for r in rets])
     only = [k for k in keys if k not in ("price", "calm", "rev")]
     if only and len(only) < len(keys):
-        go("只看籌碼關卡，不看股價", "單純的籌碼選股", tot_=G.total(ctx, Gp, only, V), buy_=G.all_pass(ctx, Gp, only))
+        go("只看籌碼關卡，不看股價", "單純的籌碼選股", tot_=G.total(ctx, Gp, only, V), buy_=G.all_pass(ctx, Gp, only), bad=None)
     more = {"tw": [("big1000_chg_13w", 1, "加一關：千張大戶持股增加", "最常見的集保用法"), ("margin_use", -1, "加一關：融資使用率低", "一般認為融資多的股票會被斷頭"), ("daytrade_ratio_20", -1, "加一關：當沖比低", "一般認為當沖多代表籌碼亂"),
                    ("issue_250", -1, "加一關：公司沒有增資", "公司自己賣新股票，通常被當成壞消息")],
             "us": [("short_interest_pct", -1, "加一關：空單比例低", "學術研究認為空單多的股票後來較弱"), ("insider_buyers_90", 1, "加一關：內部人買進", "內部人自己掏錢買"),
@@ -233,6 +241,11 @@ def _all(fn, items: list) -> list:
         return pool.map(_work, items, chunksize=1)
 
 
+def style_of(market: str, keys) -> str:
+    """Which version's way of selling a set of gates follows: the one that also has, or also lacks, the calm gate."""
+    return next((vk for vk, (_, ks) in G.VERSIONS[market].items() if ("calm" in ks) == ("calm" in keys)), next(iter(G.VERSIONS[market])))
+
+
 def walk(ctx: S.Ctx, Gp: dict, V: dict, slip, split: int) -> tuple[dict, dict]:
     """Every January: take the combination of gates with the best result so far (by return, and by return per unit of
     risk), use it for that year. This is the honest answer to 'would you have picked these gates in time?'
@@ -247,7 +260,7 @@ def walk(ctx: S.Ctx, Gp: dict, V: dict, slip, split: int) -> tuple[dict, dict]:
 
     def follow(c):
         sub = [k for k in c if k != "x2"]
-        sims, _, first = G.run(ctx, G.total(ctx, Gp, sub, V, once="x2" not in c), G.all_pass(ctx, Gp, sub), "M", slip=slip, few=True)
+        sims, _, first = G.run(ctx, G.total(ctx, Gp, sub, V, once="x2" not in c), G.all_pass(ctx, Gp, sub), "M", slip=slip, few=True, **G.how(ctx, V, sub, style_of(ctx.market, sub)))
         return first, np.array([np.nan_to_num(np.r_[0, x.nav[1:] / x.nav[:-1] - 1]) for x in sims], dtype="float32")
     subs = [c for n in range(2, len(ks) + 1) for c in itertools.combinations(ks, n) if sum(own[k].weight > 0 if k in own else 1 for k in c) > 1]
     subs += [c + ("x2",) for c in subs if any(k in c for k in twice)]
@@ -310,8 +323,10 @@ def published_tw(ctx: S.Ctx, split: int, slip) -> list[dict]:
     listed = np.isfinite(ctx.px) & (np.cumsum(np.isfinite(ctx.px), axis=0) >= S.MIN_AGE)
     out = []
 
-    def add(name, src, claim, note, nav, s0, sims=None, cost=None, freq="M"):
-        p = {"full": G._short(S.perf(ctx, nav, s0, len(ctx.cal) - 1)), "oos": G._short(S.perf(ctx, nav, max(s0, split), len(ctx.cal) - 1))}
+    def add(name, src, claim, note, nav, s0, sims=None, cost=None, freq="M", each=False):
+        """each: the average result of the adjustment days, as for the rule itself; otherwise the result of their average value"""
+        T, navs = len(ctx.cal) - 1, [x.nav for x in sims or []]
+        p = {"full": G.across(ctx, navs, s0, T), "oos": G.across(ctx, navs, max(s0, split), T)} if each else {"full": G._short(S.perf(ctx, nav, s0, len(ctx.cal) - 1)), "oos": G._short(S.perf(ctx, nav, max(s0, split), len(ctx.cal) - 1))}
         out.append({"name": name, "src": src, "claim": claim, "note": note, **p,
                     "cost": round(float(np.mean([x.cost for x in sims])), 4) if sims else cost, "curve": _curve(ctx, nav, s0)})
     sbl = np.nan_to_num(F["sbl_ratio"].values)
@@ -332,6 +347,7 @@ def published_tw(ctx: S.Ctx, split: int, slip) -> list[dict]:
         s0 = max(x.start for x in sims)
         add("外資成交占比高、內外資不分歧的大型股，前 50 檔，按市值加權", "TEJ 台灣經濟新報", "2020/12–2026/05 年化 30.1%（同期大盤 25.8%）",
             "每季換股", np.nanmean([x.nav / x.nav[s0] for x in sims], axis=0), s0, sims, freq="Q")
+    public_tw(ctx, slip, add)
     amt = np.nan_to_num(R["trust_amt"].values)
     hold = 11
     top = _top(amt, listed & (amt > 0), 5)
@@ -346,6 +362,35 @@ def published_tw(ctx: S.Ctx, split: int, slip) -> list[dict]:
         + f"{S.perf(ctx, np.cumprod(1 + gross), first + hold + 2, len(ctx.cal) - 1)['ann'] * 100:.0f}%，交易成本吃掉大部分",
         np.cumprod(1 + gross - cost), first + hold + 2, cost=round((cb + cs) / hold * S.per_year(ctx.cal), 4))
     return out
+
+
+def public_tw(ctx: S.Ctx, slip, add) -> None:
+    """The three strongest strategies of the same kind whose rules are public, on what an investor could buy: the list is taken anew on
+    every adjustment day, equal parts, average of the nine days."""
+    F, R, buy = ctx.fs.factors, ctx.fs.raw, ctx.extra["buy"] if ctx.extra.get("block") is None else ctx.extra["buy"] & ~ctx.extra["block"]
+    if "rev_trend" not in F:
+        return
+    px = pd.DataFrame(ctx.px).ffill(limit=5)
+    x = px.values
+    val = lambda k: F[k].values
+    with np.errstate(all="ignore"):
+        above = np.all([x > (R[k].values if k in R else px.rolling(n, min_periods=int(n * .8)).mean().values) for k, n in (("ma20", 20), ("ma60", 60), ("ma120", 120))], axis=0)
+        week = pd.DataFrame(np.nan_to_num(ctx.ret)).rolling(5).mean().values
+        shares = (R["trust_amt"] / px.set_axis(R["trust_amt"].index).set_axis(R["trust_amt"].columns, axis=1)).fillna(0).rolling(10).sum().values
+        pool = buy & (val("rev_yoy") > 10) & (val("rev_yoy") < 150)
+        rank = lambda a: S.pct_rank(np.where(pool & np.isfinite(a), a, np.nan), pool)
+        four = rank(val("rev_yoy")) + rank((px / px.shift(60) - 1).values) + rank(-val("vol_60"))
+        plans = [("月營收動能：近 3 個月營收高於 12 個月平均、站上月線季線半年線，漲最多的 10 檔", "FinLab", "2015–2026 年化 45.5%", "原版常選到隔天漲停、買不到的股票，也沒有成交量條件。加上原版的 10% 停損是 10.8%", buy & above & (val("rev_trend") > 0), week, 10),
+                 ("投信買超＋營收動能：營收創一年新高、年增 20% 以上，投信買最多的 10 檔", "FinLab", "2015–2026 年化 33.9%", "", buy & (shares > 15000) & (val("rev_high") > 0) & (val("rev_yoy") > 20), shares, 10),
+                 ("多因子：營收、動能、低波動，前 40 檔", "FinLab", "2018–2026 年化 29.5%", "原版還看 ROE，補上以後是 18.1%，和 0050 差不多", pool, four, 40)]
+    for name, src, claim, note, ok, score, n in plans:
+        top = _top(score, ok & np.isfinite(score), n)
+        sims = []
+        for f, a, p in G.phases(ctx.market, "M"):
+            sc = S.schedule(ctx.cal, f, a, p)
+            sims.append(S.simulate(ctx, sc, top, top, score, n, start=G.START, slip=slip))
+        s0 = max(q.start for q in sims)
+        add(name, src, claim, note, np.nanmean([q.nav / q.nav[s0] for q in sims], axis=0), s0, sims, each=True)
 
 
 def funds_us(ctx: S.Ctx, extra: dict[str, pd.Series], split: int) -> list[dict]:
@@ -379,14 +424,15 @@ def compute(fs, bench, extra: dict | None = None) -> tuple[dict, tuple]:
     log.info("study %s: %d single facts", fs.market, len(res["facts"]))
     for vk, (_, keys) in G.VERSIONS[fs.market].items():
         tot, buy = G.total(ctx, Gp, keys, V), G.all_pass(ctx, Gp, keys)
-        v = {"states": G.state_table(ctx, tot, buy, split),
-             "size": {"30": {f: _perf(ctx, *G.run(ctx, tot, buy, f, 30, slip), split, f) for f in ("M", "Q")}}, "drop": {}}
+        way = G.how(ctx, V, keys, vk)
+        v = {"states": G.state_table(ctx, tot, buy if way["bad"] is None else buy & ~way["bad"], split),
+             "size": {"30": {f: _perf(ctx, *G.run(ctx, tot, buy, f, 30, slip, **way), split, f) for f in ("M", "Q")}}, "drop": {}}
         if ctx.extra.get("core"):
-            v["alone"] = {f: _perf(ctx, *G.run(ctx, tot, buy, f, slip=slip, core=False), split, f) for f in ("M", "Q")}
+            v["alone"] = {f: _perf(ctx, *G.run(ctx, tot, buy, f, slip=slip, core=False, **way), split, f) for f in ("M", "Q")}
         for k in keys:
             rest = [x for x in keys if x != k]
-            v["drop"][k] = {f: _perf(ctx, *G.run(ctx, G.total(ctx, Gp, rest, V), G.all_pass(ctx, Gp, rest), f, slip=slip), split, f) for f in ("M", "Q")}
-        v["tried"] = tried(ctx, Gp, V, keys, slip, split)
+            v["drop"][k] = {f: _perf(ctx, *G.run(ctx, G.total(ctx, Gp, rest, V), G.all_pass(ctx, Gp, rest), f, slip=slip, **G.how(ctx, V, rest, vk)), split, f) for f in ("M", "Q")}
+        v["tried"] = tried(ctx, Gp, V, keys, slip, split, vk)
         res["v"][vk] = v
         log.info("study %s/%s: %d variants", fs.market, vk, len(v["tried"]))
     res["walk"], value = walk(ctx, Gp, V, slip, split)

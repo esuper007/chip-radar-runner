@@ -237,7 +237,7 @@ def opens(market: str, *args) -> None:
     V = G.facts(ctx)
     gp, slip = G.gate_percentiles(ctx, V), G.slippage(ctx)
     keys = next(iter(G.VERSIONS[market].values()))[1]
-    sims, _, s0 = G.run(ctx, G.total(ctx, gp, keys, V), G.all_pass(ctx, gp, keys), "M", G.N, slip=slip)
+    sims, _, s0 = G.run(ctx, G.total(ctx, gp, keys, V), G.all_pass(ctx, gp, keys), "M", G.N, slip=slip, **G.how(ctx, G.facts(ctx), keys, next(iter(G.VERSIONS[market]))))
     cj = ctx.extra["core"][0] if ctx.extra.get("core") else -1
     slot = (1 - ctx.extra["core"][1]) / G.N if ctx.extra.get("core") else np.full(len(ctx.cal), 1 / G.N)
     tr = pd.DataFrame([(i, d, str(ctx.codes[j]), side, slot[d - 1]) for i, x in enumerate(sims) for a, b, j, _ in x.trades if j != cj

@@ -244,7 +244,7 @@ def orders(out: Path, prev: str, prefs: str) -> None:
             sell += [h for h in b["closed"] if x["trade"] <= h["x"] <= s["asof"]]
             buy = buy + [h for h in b["held"] if x["trade"] <= h["d"] <= s["asof"] and h["s"] != "sell"]
         do = [f"{word} {'、'.join(map(nm, hs))}" for word, hs in (("賣", sell), ("買", buy)) if hs]
-        cut = [f"{nm(h)} 減到 {h['to']:.0%}" for h in b["held"] if h.get("to")]
+        cut = [f"{nm(h)} {'減' if h['to'] < h['w'] else '加'}到 {h['to']:.0%}" for h in b["held"] if h.get("to")]
         k = b.get("core") or {}
         if k.get("do"):
             cut.append(f"{nm(k)} {'減到' if k['do'] == 'sell' else '補到'} {k['k']:.0%}")
