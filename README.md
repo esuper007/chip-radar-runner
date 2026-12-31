@@ -87,6 +87,7 @@ claude.ai 儀表板「籌碼雷達」
 | `pipeline/output.py` | 輸出儀表板用的 JSON |
 | `pipeline/quality.py` | 資料檢查 |
 | `pipeline/store.py` | Release 歷史資料存取（多個工作同時寫入時會安全合併） |
+| `pipeline/history.py`、`pipeline/earlier.json` | 每次重建都和前一版的歷史淨值比對，不同就寫進 `dist/<市場>/history.json`：日期、原因、影響的版本、最早哪一天、第一檔不同的股票。資料和算法都沒變卻不同，算檢查不通過。刻意改算法時要更新 `METHOD` |
 | `scripts/sync.py`、`scripts/task.md` | 更新儀表板：等換股日的資料到齊、整理要上傳的檔案、寫通知，以及排程工作的完整步驟 |
 | `pipeline/closed.py` | 台、美、陸股的休市日：頁面上的換股日和下單時間照這份算 |
 | `dashboard/index.html` | 儀表板頁面原始碼。使用者的股數、市值、報酬和該做的買賣都在頁面上計算：用 `summary.js` 的 `px`（持股名單的收盤價）、`ex`（除權息和分割）和 `mix/summary.js` 的匯率，和模型現在的占比相比。使用者的持股只存在他的瀏覽器和他自己的 claude.ai 帳號，不會進 repo |

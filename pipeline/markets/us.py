@@ -834,9 +834,9 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     ins = _available(ins, "insider")
     if funds:
         log.info("excluding %d fund/ETF tickers", len(funds & set(u.index)))
-    W = lambda df, col, lim=0: wide(df, col, cal, codes, lim)
+    W = lambda df, col, lim=0, dtype="float32": wide(df, col, cal, codes, lim, dtype)
 
-    px = W(price, "adj_close")
+    px = W(price, "adj_close", 0, "float64")
     vol = W(price, "volume")
     dollar_vol = W(price, "close") * vol
 

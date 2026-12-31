@@ -974,7 +974,7 @@ def build_factors(store: Store, since: str = "2012-01-01"):
             {c for c in (quote["code"].unique() if not quote.empty else []) if STOCK_RE.match(str(c))}
     codes = pd.Index(sorted(codes), name="code")
 
-    W = lambda df, col, lim=0: wide(df, col, cal, codes, lim)
+    W = lambda df, col, lim=0, dtype="float32": wide(df, col, cal, codes, lim, dtype)
     exr = store.load("exright", s)
     tref = store.load("tpex_ref", s)
     if not tref.empty:
@@ -987,7 +987,7 @@ def build_factors(store: Store, since: str = "2012-01-01"):
         ev = pd.DataFrame({"date": cal[pos], "code": tr["code"].values, "pre_close": tr["close"].values,
                            "ref_price": tr["next_ref"].values, "mkt": "TPEx"})
         exr = pd.concat([exr, ev], ignore_index=True) if not exr.empty else ev
-    px, qual = official_adjusted(W(quote, "close"), W(price, "close"), W(price, "adj_close"), exr, cal, codes)
+    px, qual = official_adjusted(W(quote, "close", 0, "float64"), W(price, "close", 0, "float64"), W(price, "adj_close", 0, "float64"), exr, cal, codes)
     vol = W(quote, "volume")
     vol = vol.where(vol.notna(), W(price, "volume"))
     shares = W(qfii, "shares", 260)
@@ -1065,7 +1065,9 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     f.update(price_context(px, vol, shares))
 
     # shown and ranked: price of NT$10 or more and an average of NT$10m a day (the rule itself asks for more)
-    qc = W(quote, "close", 5).fillna(px)
+    # Closes of the two exchanges only. A stock that still trades on the emerging board has none: it cannot be bought at a closing
+    # price, and standing in with the adjusted price of another source would change with every later dividend.
+    qc = W(quote, "close", 5)
     liquid = (rsum(qc * vol, 20) / 20 >= 10_000_000) & (qc >= 10)
 
     meta = pd.DataFrame(index=codes)
@@ -1100,7 +1102,7 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     qual += foreign_flow_check(W(qfii, "foreign_shares", 0), fo, sh)
     fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.quality = qual
-    close = W(quote, "close", 5).fillna(px)
+    close = qc
     fs_.raw = trading_context(px, vol, close)
     fs_.raw["mcap"] = (close * sh).astype("float32")
     fs_.raw["traded"] = W(quote, "close").iloc[-300:]                 # closes as traded, to see what a holder was paid
@@ -1147,7 +1149,7 @@ def official_adjusted(C, yc, ya, exr, cal, codes):
     idx = r.fillna(1.0).where(have.cumsum() > 0).cumprod()
     idx = idx.where(have)
     last_px = C.ffill().iloc[-1].fillna(yc.ffill().iloc[-1])
-    px = (idx / idx.ffill().iloc[-1] * last_px).astype("float32")
+    px = (idx / idx.ffill().iloc[-1] * last_px)
     # jumps beyond the ±10% daily limit (after adjustment) usually mean bad data or a missing event
     # New listings (first 5 trading days) and resumptions after capital reduction have no price limit.
     traded = C.notna().astype(int)

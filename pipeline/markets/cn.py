@@ -438,8 +438,8 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     uni = store.load("universe")
     cal = pd.DatetimeIndex(sorted(pd.to_datetime(price["date"].unique())))
     codes = pd.Index(sorted(set(price["code"].unique())), name="code")
-    W = lambda df, col, lim=0: wide(df, col, cal, codes, lim)
-    px, vol, close = W(price, "adj_close"), W(price, "volume"), W(price, "close")
+    W = lambda df, col, lim=0, dtype="float32": wide(df, col, cal, codes, lim, dtype)
+    px, vol, close = W(price, "adj_close", 0, "float64"), W(price, "volume"), W(price, "close")
     amount = close * vol
     f = {}
     if not mg.empty:

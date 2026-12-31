@@ -28,16 +28,16 @@ class FactorSet:
 
 # ---------------------------------------------------------------- wide helpers
 def wide(df: pd.DataFrame, col: str, cal: pd.DatetimeIndex, codes: pd.Index,
-         ffill_limit: int | None = 0) -> pd.DataFrame:
+         ffill_limit: int | None = 0, dtype: str = "float32") -> pd.DataFrame:
     if df is None or df.empty or col not in df.columns:
-        return pd.DataFrame(np.nan, index=cal, columns=codes, dtype="float32")
+        return pd.DataFrame(np.nan, index=cal, columns=codes, dtype=dtype)
     w = (df.dropna(subset=[col]).drop_duplicates(["date", "code"], keep="last")
          .pivot(index="date", columns="code", values=col))
     w.index = pd.to_datetime(w.index)
     if ffill_limit != 0:
         w = w.reindex(w.index.union(cal)).sort_index().ffill(limit=ffill_limit)
     w = w.reindex(index=cal, columns=codes)
-    return w.astype("float32")
+    return w.astype(dtype)
 
 
 def exit_price(px: pd.DataFrame) -> pd.DataFrame:
@@ -99,9 +99,31 @@ def pct_chg(w: pd.DataFrame, n: int) -> pd.DataFrame:
     return ((w / prev.where(prev.abs() > 0) - 1) * 100).astype("float32")
 
 
+# Adjusted prices are scaled to the newest close, so the last digits of the whole history change every day. Whatever is ranked or
+# compared must not depend on them: prices stay in double precision, and results are rounded far below one price tick, so that two
+# equal prices always count as equal (a close at the one-year high is 0 below it, not 0.00001%).
+SAME = 4          # decimals of a percentage
+SAME_RET = 10     # decimals of a daily return
+
+
+def snap(x, nd: int = SAME):
+    """Rounding that also settles exact halves (a price 25/32 % below its high): they always go up, whatever the last digits say."""
+    return np.floor(x * 10.0 ** nd + 0.5 + 1e-5) / 10.0 ** nd
+
+
+def daily_return(px: pd.DataFrame) -> pd.DataFrame:
+    return snap(px / px.shift(1) - 1, SAME_RET)
+
+
+def above(px: np.ndarray, level: np.ndarray) -> np.ndarray:
+    """Price against a level, in %."""
+    with np.errstate(all="ignore"):
+        return snap((np.asarray(px, "float64") / np.asarray(level, "float64") - 1) * 100).astype("float32")
+
+
 def price_context(px: pd.DataFrame, vol: pd.DataFrame | None, shares: pd.DataFrame | None) -> dict:
-    r = px.pct_change(fill_method=None)
-    f = {"ret_20": (px / px.shift(20) - 1) * 100, "vol_60": r.rolling(60, min_periods=40).std() * np.sqrt(252) * 100}
+    r = daily_return(px)
+    f = {"ret_20": snap((px / px.shift(20) - 1) * 100), "vol_60": snap(r.rolling(60, min_periods=40).std() * np.sqrt(252) * 100)}
     if vol is not None and shares is not None:
         f["turnover_20"] = rsum(vol, 20) / 20 / shares.where(shares > 0) * 100
     return {k: v.astype("float32") for k, v in f.items()}
@@ -117,6 +139,6 @@ def trading_context(px: pd.DataFrame, vol: pd.DataFrame, close: pd.DataFrame | N
     pv = (px * vol).fillna(0).rolling(250, min_periods=120).sum()
     vv = v.rolling(250, min_periods=120).sum()
     p = px.ffill(limit=5)
-    return {"value20": amt.astype("float32"), "cost250": (pv / vv.where(vv > 0)).astype("float32"),
-            "high250": p.rolling(250, min_periods=120).max().astype("float32"),
-            "ma60": p.rolling(60, min_periods=48).mean().astype("float32")}
+    return {"value20": amt.astype("float32"), "cost250": (pv / vv.where(vv > 0)).astype("float64"),
+            "high250": p.rolling(250, min_periods=120).max().astype("float64"),
+            "ma60": p.rolling(60, min_periods=48).mean().astype("float64")}
