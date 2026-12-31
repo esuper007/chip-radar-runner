@@ -266,30 +266,25 @@ def opens(market: str, *args) -> None:
 
 
 def probe(market: str, *args) -> None:
-    """Which exchange calendars can be read by a program: status, type and the first characters of each address."""
+    """How the quarterly statement summary of MOPS can be read by a program: status, size and the page itself (kept in the private repo)."""
     from pathlib import Path as P
     from . import output
     from .common import UA
     import requests
-    urls = ["https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json",
-            "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json&queryYear=115",
-            "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json&date=20260101",
-            "https://www.twse.com.tw/holidaySchedule/holidaySchedule?response=json&queryYear=115",
-            "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule",
-            "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList?month=2026-12",
-            "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList?month=2027-02",
-            "https://www.szse.cn/api/report/exchange/onepersistenthour/monthList?month=2027-10",
-            "https://www.sse.com.cn/disclosure/dealinstruc/closed/"]
-    out = []
-    for u in urls:
+    out, form = [], {"encodeURIComponent": 1, "step": 1, "firstin": 1, "off": 1, "isQuery": "Y", "TYPEK": "sii", "year": 114, "season": "01"}
+    tries = [("POST", "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", form), ("GET", "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", form),
+             ("POST", "https://mopsov.twse.com.tw/mops/web/t163sb04", form), ("GET", "https://openapi.twse.com.tw/v1/opendata/t187ap06_L_ci", None),
+             ("POST", "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", {**form, "year": 102, "season": "02"})]
+    for how, u, f in tries:
         try:
-            r = requests.get(u, headers={"User-Agent": UA}, timeout=40)
-            out.append({"u": u, "s": r.status_code, "t": r.headers.get("content-type"), "n": len(r.content), "x": r.content.decode("utf-8", "replace")[:6000]})
+            r = requests.request(how, u, headers={"User-Agent": UA}, timeout=60, **({"data": f} if how == "POST" else {"params": f}))
+            r.encoding = "utf-8"
+            out.append({"how": how, "u": u, "s": r.status_code, "t": r.headers.get("content-type"), "n": len(r.content), "x": r.text[:4000], "code": "公司代號" in r.text})
         except Exception as e:
-            out.append({"u": u, "s": type(e).__name__})
-        time.sleep(3)
-        log.info("%s: %s, %s bytes", u.split("/")[2], out[-1]["s"], out[-1].get("n"))
-    output.dump(P("dist/_research") / "calendars.json", out)
+            out.append({"how": how, "u": u, "s": type(e).__name__})
+        time.sleep(8)
+        log.info("%s %s: %s, %s bytes, table %s", how, u.split("/")[-1], out[-1]["s"], out[-1].get("n"), out[-1].get("code"))
+    output.dump(P("dist/_research") / "mops.json", out)
 
 
 def quarterly(market: str, *args) -> None:
