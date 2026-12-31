@@ -311,7 +311,7 @@ def quarterly(market: str, *args) -> None:
                         r = requests.post(f"https://mopsov.twse.com.tw/mops/web/ajax_{form}", headers={"User-Agent": UA}, timeout=90,
                                           data={"encodeURIComponent": 1, "step": 1, "firstin": 1, "off": 1, "isQuery": "Y", "TYPEK": mkt, "year": y - 1911, "season": f"{q:02d}"})
                         r.encoding = "utf-8"
-                        for t in pd.read_html(io.StringIO(r.text), dtype_backend="numpy_nullable") if "公司代號" in r.text else []:
+                        for t in pd.read_html(io.StringIO(r.text), dtype_backend="numpy_nullable"):
                             names = {norm(c[-1] if isinstance(c, tuple) else c): c for c in t.columns}
                             if "公司代號" not in names:
                                 continue
@@ -328,7 +328,7 @@ def quarterly(market: str, *args) -> None:
                     log.info("%s %s %d Q%d: %d companies", form, mkt, y, q, n)
                     if fail >= 8 and not parts:
                         raise SystemExit("the source does not answer")
-                    time.sleep(6)
+                    time.sleep(3)
     a = pd.concat(parts, ignore_index=True)
     a["v"] = a["v"].astype(float)
     a = a.pivot_table(index=["code", "y", "q", "date"], columns="k", values="v", aggfunc="last").reset_index()
