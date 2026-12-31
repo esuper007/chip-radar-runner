@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from . import gates as G
+from . import history
 from .factors import FactorSet
 from .strategy import CORE_BAND, KIN_CORR, KIN_DAYS, pct_rank
 
@@ -108,7 +109,7 @@ def write_nav(path: Path, cal: pd.DatetimeIndex, series: dict, bench: np.ndarray
 def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live: dict | None, study: dict | None, fx: dict | None = None, own: dict | None = None) -> dict:
     out_dir, mk = DIST / fs.market, fs.market
     _pct = G.points
-    clean(out_dir, {"summary.js", "screen.js", "own.js", "study.json", "nav.json", "walk_nav.json"} | {f"series_{i}.js" for i in range(SHARDS)})
+    clean(out_dir, {"summary.js", "screen.js", "own.js", "study.json", "nav.json", "walk_nav.json", "basis.json", "history.json"} | {f"series_{i}.js" for i in range(SHARDS)})
     T = len(fs.calendar) - 1
     t = fs.calendar[T]
     alive = fs.price.iloc[-5:].notna().any()
@@ -212,8 +213,14 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
         summary["ex"] = paid_out(fs, shown)
         summary["study"] = study or {}
         summary["live"] = live or {}
+        old = out_dir / "nav.json"
+        old = json.loads(old.read_text()) if old.exists() else None
         write_nav(out_dir / "nav.json", fs.calendar, {f"{vk}|{k}": x for vk, v in res["versions"].items() for k, x in v["nav"].items()}, res["ctx"].bench,
                   turnover={f"{vk}|{k}": p["turnover"] for vk, v in res["versions"].items() for k, p in v["perf"].items()}, **({"fx": fx} if fx else {}))
+        notes = history.update(out_dir, res, old, str(t.date()), pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%M:%SZ"))
+        summary["history"] = history.brief(notes)
+        quality["checks"].append(history.check(notes, str(t.date())))
+        quality["n"], quality["n_fail"] = len(quality["checks"]), sum(1 for c in quality["checks"] if not c["ok"])
     summary["alerts"] = {"asof": str(t.date()), "data": _failed(quality)}              # for the reminder of the scheduled task
     if own:
         dump(out_dir / "own.js", own)

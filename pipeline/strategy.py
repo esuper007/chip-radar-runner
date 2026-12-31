@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from .factors import FactorSet, exit_price
+from .factors import SAME_RET, FactorSet, exit_price, snap
 
 # ---------------------------------------------------------------- trading costs (share of traded value)
 # buy = broker fee + slippage; sell = broker fee + taxes / duties + slippage. Full published rates, no discount.
@@ -90,7 +90,7 @@ def make_ctx(fs: FactorSet, bench: pd.Series | None = None, min_value: float | N
     with np.errstate(all="ignore"):
         ret = ex[1:] / ex[:-1] - 1
     ret = np.vstack([np.zeros((1, px.shape[1])), np.where(np.isfinite(ret), ret, 0.0)])
-    ret = np.clip(ret, -0.95, 5.0)
+    ret = snap(np.clip(ret, -0.95, 5.0), SAME_RET)
     traded = np.isfinite(px)
     age = np.cumsum(traded, axis=0)
     liq = fs.liquid.fillna(False).values.astype(bool) if fs.liquid is not None else traded

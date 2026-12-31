@@ -35,6 +35,7 @@ import pandas as pd
 from . import live
 from . import strategy as S
 from .common import log
+from .factors import above
 
 N = 10                 # stocks on the list
 SIZES = (10, 20)       # the page shows both
@@ -152,9 +153,9 @@ def facts(ctx: S.Ctx, gates: dict | None = None) -> dict[str, np.ndarray]:
         for g in (gates or GATES[ctx.market]).values():
             for i in (*g.inputs, *((g.must,) if g.must else ())):
                 if i.key == "x_high":
-                    out[i.key] = ((px / R["high250"].values - 1) * 100).astype("float32")
+                    out[i.key] = above(px, R["high250"].values)
                 elif i.key == "x_cost":
-                    out[i.key] = ((px / R["cost250"].values - 1) * 100).astype("float32")
+                    out[i.key] = above(px, R["cost250"].values)
                 elif i.key in fs.factors:
                     out[i.key] = fs.factors[i.key].values
     return out
