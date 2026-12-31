@@ -297,16 +297,26 @@ def quarterly(market: str, *args) -> None:
     first = int(args[0]) if args else 2013
     want = {"t163sb04": {"rev": ("營業收入", "收益", "淨收益"), "cost": ("營業成本",), "gross": ("營業毛利（毛損）淨額", "營業毛利（毛損）"), "op": ("營業利益（損失）", "營業利益"), "net": ("淨利（淨損）歸屬於母公司業主", "淨利（損）歸屬於母公司業主", "本期淨利（淨損）", "本期稅後淨利（淨損）"), "eps": ("基本每股盈餘（元）",)},
             "t163sb05": {"assets": ("資產總額", "資產總計"), "liab": ("負債總額", "負債總計"), "equity": ("歸屬於母公司業主之權益合計", "歸屬於母公司業主之權益", "權益總額", "權益總計")}}
+    done: set = set()
     norm = lambda x: "".join(str(x).split()).replace("(", "（").replace(")", "）")
     today, parts, fail = pd.Timestamp.today().normalize(), [], 0
+    old = P("dist/_research") / "tw_quarterly.parquet"
+    old = pd.read_parquet(old) if "gaps" in args and old.exists() else None             # only ask again for what came back empty
+    def enough(form, y, q):
+        x = old[(old["y"] == y) & (old["q"] == q)]
+        return x["rev" if form == "t163sb04" else "assets"].notna().sum() >= 0.93 * len(old[(old["y"] == y)]["code"].unique())
     for y in range(first, today.year + 1):
         for q in (1, 2, 3, 4):
             day = pd.Timestamp({1: f"{y}-05-16", 2: f"{y}-08-15", 3: f"{y}-11-15", 4: f"{y + 1}-04-01"}[q])
             if day > today:
                 continue
             for form, cols in want.items():
-                for mkt in ("sii", "otc"):
+                if old is not None and enough(form, y, q):
+                    continue
+                for mkt, again in (("sii", 0), ("otc", 0), ("sii", 1), ("otc", 1), ("sii", 2), ("otc", 2)):
                     n = 0
+                    if again and (mkt, form, y, q) in done:
+                        continue
                     try:
                         r = requests.post(f"https://mopsov.twse.com.tw/mops/web/ajax_{form}", headers={"User-Agent": UA}, timeout=90,
                                           data={"encodeURIComponent": 1, "step": 1, "firstin": 1, "off": 1, "isQuery": "Y", "TYPEK": mkt, "year": y - 1911, "season": f"{q:02d}"})
@@ -325,6 +335,8 @@ def quarterly(market: str, *args) -> None:
                     except Exception as e:
                         log.warning("%s %s %d Q%d: %s", form, mkt, y, q, type(e).__name__)
                     fail += n == 0
+                    if n:
+                        done.add((mkt, form, y, q))
                     log.info("%s %s %d Q%d: %d companies", form, mkt, y, q, n)
                     if fail >= 8 and not parts:
                         raise SystemExit("the source does not answer")
@@ -332,6 +344,9 @@ def quarterly(market: str, *args) -> None:
     a = pd.concat(parts, ignore_index=True)
     a["v"] = a["v"].astype(float)
     a = a.pivot_table(index=["code", "y", "q", "date"], columns="k", values="v", aggfunc="last").reset_index()
+    if old is not None:
+        k = ["code", "y", "q", "date"]
+        a = a.set_index(k).combine_first(old.assign(date=pd.to_datetime(old["date"])).set_index(k)).reset_index()
     out = P("dist/_research")
     out.mkdir(parents=True, exist_ok=True)
     a.to_parquet(out / "tw_quarterly.parquet", index=False)
