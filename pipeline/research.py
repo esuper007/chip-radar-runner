@@ -8,6 +8,7 @@
   holders tw: the holder tables (集保股權分散) since 2014 from the owner's own download become part of the store
   refs   what the results are compared with, read again: the index fund (tw, us, cn) and the exchange rates (tw)
   study  the weekly evidence, written to dist/_research/ instead of the page's folder
+  quarterly  tw: income statement and balance sheet of every company, for tests of earnings quality
   opens  the model's trades priced at the open of the day instead of its close
 
 Rule of this public repo: the log only shows field names and counts. Results go to the PRIVATE data repo.
@@ -291,7 +292,58 @@ def probe(market: str, *args) -> None:
     output.dump(P("dist/_research") / "calendars.json", out)
 
 
-TASKS = {"study": study, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd, "opens": opens, "probe": probe}
+def quarterly(market: str, *args) -> None:
+    """tw: every company's income statement and balance sheet summary, quarter by quarter since 2013 (MOPS). Amounts are NT$ thousand
+    and the income statement adds up within the year. `date`: the day after the legal deadline, when everybody had to have reported."""
+    import io
+    from pathlib import Path as P
+    import requests
+    from .common import UA, num
+    first = int(args[0]) if args else 2013
+    want = {"t163sb04": {"rev": ("營業收入", "收益", "淨收益"), "cost": ("營業成本",), "gross": ("營業毛利（毛損）淨額", "營業毛利（毛損）"), "op": ("營業利益（損失）", "營業利益"), "net": ("淨利（淨損）歸屬於母公司業主", "淨利（損）歸屬於母公司業主", "本期淨利（淨損）", "本期稅後淨利（淨損）"), "eps": ("基本每股盈餘（元）",)},
+            "t163sb05": {"assets": ("資產總額", "資產總計"), "liab": ("負債總額", "負債總計"), "equity": ("歸屬於母公司業主之權益合計", "歸屬於母公司業主之權益", "權益總額", "權益總計")}}
+    norm = lambda x: "".join(str(x).split()).replace("(", "（").replace(")", "）")
+    today, parts, fail = pd.Timestamp.today().normalize(), [], 0
+    for y in range(first, today.year + 1):
+        for q in (1, 2, 3, 4):
+            day = pd.Timestamp({1: f"{y}-05-16", 2: f"{y}-08-15", 3: f"{y}-11-15", 4: f"{y + 1}-04-01"}[q])
+            if day > today:
+                continue
+            for form, cols in want.items():
+                for mkt in ("sii", "otc"):
+                    n = 0
+                    try:
+                        r = requests.post(f"https://mopsov.twse.com.tw/mops/web/ajax_{form}", headers={"User-Agent": UA}, timeout=90,
+                                          data={"encodeURIComponent": 1, "step": 1, "firstin": 1, "off": 1, "isQuery": "Y", "TYPEK": mkt, "year": y - 1911, "season": f"{q:02d}"})
+                        r.encoding = "utf-8"
+                        for t in pd.read_html(io.StringIO(r.text), dtype_backend="numpy_nullable") if "公司代號" in r.text else []:
+                            names = {norm(c[-1] if isinstance(c, tuple) else c): c for c in t.columns}
+                            if "公司代號" not in names:
+                                continue
+                            d = pd.DataFrame({"code": t[names["公司代號"]].astype(str).str.strip()})
+                            for k, alts in cols.items():
+                                a = next((names[norm(x)] for x in alts if norm(x) in names), None)
+                                d[k] = t[a].map(lambda v: None if pd.isna(v) else num(v)) if a is not None else None
+                            d = d[d["code"].str.match(r"^\d{4}$")]
+                            parts.append(d.melt("code", var_name="k", value_name="v").dropna().assign(y=y, q=q, date=day))
+                            n += len(d)
+                    except Exception as e:
+                        log.warning("%s %s %d Q%d: %s", form, mkt, y, q, type(e).__name__)
+                    fail += n == 0
+                    log.info("%s %s %d Q%d: %d companies", form, mkt, y, q, n)
+                    if fail >= 8 and not parts:
+                        raise SystemExit("the source does not answer")
+                    time.sleep(6)
+    a = pd.concat(parts, ignore_index=True)
+    a["v"] = a["v"].astype(float)
+    a = a.pivot_table(index=["code", "y", "q", "date"], columns="k", values="v", aggfunc="last").reset_index()
+    out = P("dist/_research")
+    out.mkdir(parents=True, exist_ok=True)
+    a.to_parquet(out / "tw_quarterly.parquet", index=False)
+    log.info("quarterly: %d rows, %d companies, %d empty answers, columns %s", len(a), a["code"].nunique(), fail, list(a.columns))
+
+
+TASKS = {"study": study, "quarterly": quarterly, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd, "opens": opens, "probe": probe}
 
 
 def main() -> None:
