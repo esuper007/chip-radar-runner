@@ -3,6 +3,9 @@ run-name: market-daily ${{ github.event.inputs.market || (github.event.schedule 
 # Fetch the day's chip data, refresh prices, rebuild gates, buy lists and results, publish to `dist`.
 on:
   schedule:
+    # GitHub starts these hours late (tw: 5 to 9 hours, Dec 2026), so tw has two chances. One that comes before the margin data
+    # is out changes nothing: the day only counts once every source is in.
+    - cron: "50 12 * * 1-5"   # tw  20:50 Taipei
     - cron: "40 14 * * 1-5"   # tw  22:40 Taipei (margin data is out ~21:30)
     - cron: "30 9 * * 1-5"    # jp  18:30 Tokyo
     - cron: "30 10 * * 1-5"   # cn  18:30 Beijing
