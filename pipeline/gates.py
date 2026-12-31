@@ -10,7 +10,10 @@ fact is turned into a percentile among all tradable stocks of that day, and the 
             only count in the total: calm kept the leaders of every bull market off the list, and the number of
             shareholders and the dealers' buying are good at ordering stocks but poor at excluding them
   hold      on an adjustment day (monthly or quarterly) a holding stays if its total is still in the best 15%;
-            on any other day it is replaced only if its total has fallen below 60% of the market
+            on any other day it is replaced only if its total has fallen below 60% of the market (EXITS: below half of it)
+  must      a gate can ask for one plain fact on top. Taiwan: the revenue of the last three months has to average more than that
+            of the last twelve. A stock that fails it is not bought and, on whatever day that becomes known, sold
+  pairs     two versions followed side by side with half of the money each
   size      every place gets the same money; a holding that has grown to twice its share is cut back to that. Without this
             one stock that rose sixteenfold and then lost 60% in three weeks (July 2020) caused the worst fall behind the fund
   block     Taiwan: a stock under disposition (matched only every few minutes, payment in advance) is not bought
@@ -23,6 +26,7 @@ Every number of day t uses data that was public on day t, and orders execute at 
 """
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,6 +41,7 @@ SIZES = (10, 20)       # the page shows both
 CORE = {"tw": ("2330", 0.8, 50)}     # held at index weight: code, share of the other companies' value that is free to trade, companies in the index
 KEEP = 0.85            # on an adjustment day a holding stays if its total percentile is at least this (best 15%)
 EXIT = 0.40            # on any other day it is replaced once 60% of the market is better
+EXITS = {("tw", "rev"): 0.50}        # versions that let go earlier: tested on 2015-2026, better in all four sizes and frequencies; no difference for "calm"
 PASS = 0.50            # a gate is passed when the stock is better than half of the market
 IND_CAP = 0.30
 KIN_CAP = 0.30         # the same for one theme (strategy.kin)
@@ -70,6 +75,7 @@ class Gate:
     weight: int = 1         # how often it counts in the total; 0 = a condition only
     floor: float = PASS     # percentile that has to be reached
     free: bool = False      # a stock without this fact is not blocked (it cannot be bought on margin, for example)
+    must: Inp | None = None      # a fact that has to be above zero, whatever the percentile; at or below it a holding is sold
 
 
 HIGH = Inp("x_high", 1, "距一年高點", "%", 1, "愈接近一年高點，表示這一年買進的人幾乎都賺錢，沒有套牢賣壓")
@@ -89,7 +95,8 @@ GATES = {
         "calm": Gate("走勢平穩", "漲跌是不是太劇烈", (CALM,), need=False),
         "rev": Gate("營收在成長", "最近公布的月營收有沒有加速", (
             Inp("rev_accel", 1, "營收加速", "百分點", 1, "近 3 個月營收年增率，比三個月前的同一個數字高多少"),
-            Inp("rev_yoy_3m", 1, "近 3 個月營收年增率", "%", 1, "最近 3 個月合計營收和去年同期比"))),
+            Inp("rev_yoy_3m", 1, "近 3 個月營收年增率", "%", 1, "最近 3 個月合計營收和去年同期比")),
+            must=Inp("rev_trend", 1, "近 3 個月平均營收比 12 個月平均", "%", 1, "要高於 0。低於 0 代表營收在走下坡：不買，已經持有的也賣掉")),
         "holders": Gate("股東人數減少", "持有這檔股票的人是不是變少了", (
             Inp("holders_chg_13w", -1, "股東人數一季變化", "%", 1, "同樣的股數由比較少的人持有，表示股票在集中"),), need=False),
         "dealer": Gate("自營商在買", "券商自己的資金是不是在買進", (
@@ -120,6 +127,8 @@ VERSIONS = {        # the first one is what the page opens with
     "cn": {"core": ("籌碼＋趨勢", ("big", "price", "calm", "margin"))},
 }
 VERSION_NOTES = {"tw": {"rev": "不管股價波動大小。報酬較高，落後指數時也落後較多", "calm": "走勢愈平穩，總分愈高。報酬較低，但比較不會大幅落後指數，搭配 20 檔落後更少"}}
+PAIRS = {"tw": {"both": ("積極＋穩健", ("rev", "calm"))}}      # half of the money each, brought back to half every January
+PAIR_NOTES = {"tw": {"both": "兩份名單各放一半的錢，最多持有兩倍的檔數。報酬在兩者之間，落後指數時比積極少"}}
 TOP_CAP = {"us": 1000}          # only the largest companies: the free US price history lacks most delisted small caps
 NEED = {"us": "f13_w_chg"}      # stocks without this fact are not ranked
 # adjustment day of the month: right after the data that matters is out (TW revenue by the 10th, US 13F by the 15th)
@@ -141,7 +150,7 @@ def facts(ctx: S.Ctx, gates: dict | None = None) -> dict[str, np.ndarray]:
     out = {}
     with np.errstate(all="ignore"):
         for g in (gates or GATES[ctx.market]).values():
-            for i in g.inputs:
+            for i in (*g.inputs, *((g.must,) if g.must else ())):
                 if i.key == "x_high":
                     out[i.key] = ((px / R["high250"].values - 1) * 100).astype("float32")
                 elif i.key == "x_cost":
@@ -149,6 +158,23 @@ def facts(ctx: S.Ctx, gates: dict | None = None) -> dict[str, np.ndarray]:
                 elif i.key in fs.factors:
                     out[i.key] = fs.factors[i.key].values
     return out
+
+
+def fading(ctx: S.Ctx, V: dict, keys) -> np.ndarray | None:
+    """days x codes: a gate of `keys` asks for a fact that is known and not above zero. None when no gate asks for one."""
+    out = None
+    for k in keys:
+        g = GATES[ctx.market].get(k)
+        if g and g.must and g.must.key in V:
+            with np.errstate(all="ignore"):
+                x = V[g.must.key] <= 0
+            out = x if out is None else out | x
+    return out
+
+
+def how(ctx: S.Ctx, V: dict, keys, vk: str | None = None) -> dict:
+    """The part of a version that decides about selling, for `run`."""
+    return {"bad": fading(ctx, V, keys), "exit_": EXITS.get((ctx.market, vk), EXIT)}
 
 
 def context(fs, bench) -> S.Ctx:
@@ -385,7 +411,7 @@ def next_day(last: pd.Timestamp, freq: str, anchor: int, phase: int, shut=()) ->
     return ""
 
 
-def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str, n: int = N) -> dict:
+def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str, n: int = N, exit_: float = EXIT, bad: np.ndarray | None = None) -> dict:
     """The model portfolio that really follows the rule: what it holds, since when, at what price, and what to do next."""
     t = len(ctx.cal) - 1
     r = S.pct_rank(tot, ctx.ok)[max(0, t - 9):]
@@ -403,7 +429,9 @@ def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str, n: int = N) -> dict
             seen = r[np.isfinite(r[:, j]), j]                      # no price today (halted, or not in yet): the last total counts
             rk = float(seen[-1]) if len(seen) else None
             row.update({"k": None if rk is None else points(rk), "s": "none" if rk is None else "keep" if rk >= KEEP else
-                        "next" if rk >= EXIT or not np.isfinite(ctx.px[t, j]) else "sell"})
+                        "next" if rk >= exit_ or not np.isfinite(ctx.px[t, j]) else "sell"})
+            if bad is not None and bad[t, j]:
+                row["fade"] = 1
             if j in sim.trims:                                     # grown to more than twice its share: part of it is sold
                 row["to"] = round(sim.trims[j], 4)
             held.append(row)
@@ -508,11 +536,14 @@ def compute(fs, bench: pd.Series | None, orders: dict | None = None) -> dict | N
     out = {"ctx": ctx, "V": V, "G": G, "versions": {}, "n_ok": int(ctx.extra["buy"][t].sum())}
     for vk, (vname, keys) in VERSIONS[fs.market].items():
         tot = total(ctx, G, keys, V)
-        buy = all_pass(ctx, G, keys)
+        sell = how(ctx, V, keys, vk)
+        bad = sell["bad"]
+        fine = lambda x: x if bad is None else x & ~bad
+        buy = fine(all_pass(ctx, G, keys))
         r = S.pct_rank(tot, ctx.ok)
-        v = {"name": vname, "gates": list(keys), "total": tot, "rank": r, "pass": buy, "n_pass": int((buy[t] & np.isfinite(tot[t])).sum()),
+        v = {"sims": {}, "exit": sell["exit_"], "fade": bad, "name": vname, "gates": list(keys), "total": tot, "rank": r, "pass": buy, "n_pass": int((buy[t] & np.isfinite(tot[t])).sum()),
              "list": {}, "left": {}, "perf": {}, "book": {}, "target": {}, "nav": {}}
-        blocked = ctx.extra["block"] & all_pass(ctx, G, keys, block=False) if ctx.extra["block"] is not None else None      # good enough, but under disposition
+        blocked = ctx.extra["block"] & fine(all_pass(ctx, G, keys, block=False)) if ctx.extra["block"] is not None else None      # good enough, but under disposition
         for n in SIZES:
             v["list"][n], v["left"][n] = pick(ctx, tot, buy, n)
             if blocked is not None and v["list"][n]:
@@ -522,12 +553,13 @@ def compute(fs, bench: pd.Series | None, orders: dict | None = None) -> dict | N
         for freq in ("M", "Q"):
             for n in SIZES:                      # everything below is stored under e.g. "M20": monthly, 20 stocks
                 key = f"{freq}{n}"
-                sims, nav, s0 = run(ctx, tot, buy, freq, n, slip=slip, forced=live.forced(ctx, (orders or {}).get((vk, key))))
+                sims, nav, s0 = run(ctx, tot, buy, freq, n, slip=slip, forced=live.forced(ctx, (orders or {}).get((vk, key))), **sell)
+                v["sims"][key] = sims
                 v["perf"][key] = result(ctx, sims, nav, s0, split, freq)
                 for i, x in enumerate(sims):             # the value from every adjustment day, for the three-market portfolio
                     v["nav"][f"{key}|{i}"] = np.where(np.arange(len(nav)) >= s0, x.nav, np.nan)
                 sim = sims[0]
-                b = book(ctx, sim, tot, freq, n)
+                b = book(ctx, sim, tot, freq, n, sell["exit_"], bad)
                 v["book"][key] = {**b, **waiting(ctx, sim, tot, buy, blocked, n, b["buys"]), "live": live.model_return(ctx, sim)}
                 v["target"][key] = [str(ctx.codes[j]) for j in sim.holdings.get(t, [])]
         out["versions"][vk] = v
@@ -536,4 +568,93 @@ def compute(fs, bench: pd.Series | None, orders: dict | None = None) -> dict | N
                  len(v["list"][N]), len(v["book"][f"M{N}"]["held"]))
         if not p["full"]:
             log.warning("gates %s/%s: not enough history for results", fs.market, vk)
+    for vk, (vname, two) in PAIRS.get(fs.market, {}).items():
+        out["versions"][vk] = pair(ctx, vname, *(out["versions"][x] for x in two), split)
     return out
+
+
+# ---------------------------------------------------------------- two versions side by side
+def halves(ctx: S.Ctx, a: S.Sim, b: S.Sim) -> tuple[np.ndarray, float]:
+    """Value of two portfolios that start with half of the money each and are brought back to that every January (paying for what
+    is moved), and the share of the first one today."""
+    s0, T = max(a.start, b.start), len(ctx.cal)
+    out, p, fee = np.full(T, np.nan), np.array([0.5, 0.5]), sum(S.COSTS[ctx.market])
+    out[s0] = 1.0
+    ga, gb = (np.r_[1.0, np.nan_to_num(x.nav[1:] / x.nav[:-1], nan=1.0)] for x in (a, b))
+    for t in range(s0 + 1, T):
+        p = p * (ga[t], gb[t])
+        if ctx.cal[t].year != ctx.cal[t - 1].year:
+            v = p.sum()
+            v -= abs(p[0] - v / 2) * fee
+            p = np.array([v / 2, v / 2])
+        out[t] = p.sum()
+    return out, float(p[0] / p.sum())
+
+
+def merge(a: dict, b: dict, wa: float) -> dict:
+    """One book out of two. A stock in both has the sum of its weights; when only one of them trades it, `to` is what is left."""
+    ws, held = (wa, 1 - wa), {}
+    for x, w in zip((a, b), ws):
+        for h in x["held"]:
+            y = held.setdefault(h["c"], {"rows": [], "w": 0.0, "new": 0.0})
+            y["rows"].append((h, w * h["w"]))
+            y["w"] += w * h["w"]
+            y["new"] += 0.0 if h["s"] == "sell" else w * h.get("to", h["w"])
+    buys: dict = {}
+    for x, w in zip((a, b), ws):
+        for h in x["buys"]:
+            if h["c"] in held:
+                held[h["c"]]["new"] += w * h["w"]
+            else:
+                y = buys.setdefault(h["c"], {"c": h["c"], "n": h["n"], "w": 0.0})
+                y["w"] = round(y["w"] + w * h["w"], 4)
+    rows = []
+    for c, y in held.items():
+        rs = [r for r, _ in y["rows"]]
+        r = {"c": c, "n": rs[0]["n"], "d": min(q["d"] for q in rs), "r": round(sum(q["r"] * v for q, v in y["rows"]) / max(y["w"], 1e-9), 4), "w": round(y["w"], 4)}
+        ks = [q["k"] for q in rs if q["k"] is not None]
+        r["k"] = round(sum(ks) / len(ks)) if ks else None
+        st = {q["s"] for q in rs}
+        r["s"] = "sell" if y["new"] < 1e-6 else "keep" if "keep" in st else "next" if st & {"next", "sell"} else "none"
+        if any(q.get("fade") for q in rs):
+            r["fade"] = 1
+        if r["s"] != "sell" and abs(y["new"] - y["w"]) > 0.02 * y["w"]:
+            r["to"] = round(y["new"], 4)
+        rows.append(r)
+    rows.sort(key=lambda z: -1 if z["k"] is None else z["k"], reverse=True)
+    out = {k: a[k] for k in ("last", "did", "today", "next")}
+    out.update({"held": rows, "buys": list(buys.values()), "closed": sorted([h for x in (a, b) for h in x["closed"] if h["c"] not in held], key=lambda z: z["x"], reverse=True)[:20]})
+    if "core" in a and "core" in b:
+        c = {**a["core"], "w": round(wa * a["core"]["w"] + (1 - wa) * b["core"]["w"], 4)}
+        c["do"] = None if not a["today"] or abs(c["w"] - c["k"]) <= S.CORE_BAND else "sell" if c["w"] > c["k"] else "buy"
+        out["core"] = c
+    line = [c for q in itertools.zip_longest(a["wait"], b["wait"]) for c in q if c and c not in held and c not in buys]
+    out["wait"] = list(dict.fromkeys(line))[:N]
+    out["left"] = [list(x) for x in {c: w for c, w in a["left"] + b["left"] if c not in held and c not in out["wait"]}.items()][:12]
+    la, lb = a.get("live"), b.get("live")
+    out["live"] = {**la, "r": round((la["r"] + lb["r"]) / 2, 4)} if la and lb else None
+    return out
+
+
+def pair(ctx: S.Ctx, name: str, a: dict, b: dict, split: int) -> dict:
+    """The two versions followed side by side, in the same form as a version of its own."""
+    v = {"name": name, "gates": max(a["gates"], b["gates"], key=len), "rank": (a["rank"] + b["rank"]) / 2, "n_pass": int((a["pass"][-1] | b["pass"][-1]).sum()),
+         "exit": EXIT, "pair": True, "list": {}, "left": {}, "perf": {}, "book": {}, "nav": {}}
+    v["total"], v["pass"] = v["rank"], a["pass"] & b["pass"]
+    for n in SIZES:
+        v["list"][n] = list(dict.fromkeys(j for q in itertools.zip_longest(a["list"][n], b["list"][n]) for j in q if j is not None))
+        v["left"][n] = {**b["left"][n], **a["left"][n]}
+    for key, sa in a["sims"].items():
+        sb, both, share = b["sims"][key], [], []
+        for x, y in zip(sa, sb):
+            nav, w = halves(ctx, x, y)
+            share.append(w)
+            hold = {t: sorted(set(x.holdings[t]) | set(y.holdings[t])) for t in x.holdings if t in y.holdings}
+            both.append(S.Sim(nav, max(x.start, y.start), (x.invested + y.invested) / 2, (x.turnover + y.turnover) / 2, (x.cost + y.cost) / 2, x.trades + y.trades, hold,
+                              float(np.mean([len(h) for h in hold.values()])) if hold else 0.0))
+        s0 = max(x.start for x in both)
+        v["perf"][key] = result(ctx, both, np.nanmean([x.nav / x.nav[s0] for x in both], axis=0), s0, split, key[0])
+        for i, x in enumerate(both):
+            v["nav"][f"{key}|{i}"] = np.where(np.arange(len(x.nav)) >= s0, x.nav, np.nan)
+        v["book"][key] = merge(a["book"][key], b["book"][key], share[0])
+    return v

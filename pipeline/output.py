@@ -121,7 +121,7 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
     refv = {k: fs.factors[k].iloc[-1].values for k, *_ in ref}
     refp = {k: pct_rank(v[None, :], np.asarray(ok, bool)[None, :])[0] for k, v in refv.items()}
     gates = G.GATES.get(mk, {})
-    inputs = [i for g in gates.values() for i in g.inputs]
+    inputs = [i for g in gates.values() for i in (*g.inputs, *((g.must,) if g.must else ()))]
     seen, uniq = set(), []
     for i in inputs:
         if i.key not in seen:
@@ -197,12 +197,12 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
                            "anchor": G.ANCHOR[mk], "cost": [round(x, 5) for x in _costs(mk)], "min_value": _min_value(mk), "top": G.TOP_CAP.get(mk), "oos_from": G.OOS_FROM,
                            "bench": _bench(mk)}
         summary["gates"] = {k: {"name": g.name, "ask": g.ask, "need": g.need, "gap": g.gap, "weight": g.weight, "floor": round(g.floor * 100), "free": g.free, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": i.why} for i in g.inputs
-                                                                          if i.key in res["V"]]} for k, g in gates.items() if k in res["G"]}
+                                                                          if i.key in res["V"]], **({"must": {"k": g.must.key, "label": g.must.label, "unit": g.must.unit, "nd": g.must.nd, "why": g.must.why}} if g.must else {})} for k, g in gates.items() if k in res["G"]}
         summary["v"] = {}
         for vk, v in res["versions"].items():
             r = v["rank"][T]
             bad = [j for j in np.argsort(np.where(np.isfinite(r), r, 9)) if np.isfinite(r[j])][:20]
-            summary["v"][vk] = {"name": v["name"], "note": G.VERSION_NOTES.get(mk, {}).get(vk), "gates": v["gates"], "n_pass": v["n_pass"], "list": {str(n): [str(fs.codes[j]) for j in js] for n, js in v["list"].items()},
+            summary["v"][vk] = {"name": v["name"], "note": (G.VERSION_NOTES.get(mk, {}) | G.PAIR_NOTES.get(mk, {})).get(vk), "exit": round((1 - v["exit"]) * 100), **({"pair": 1} if v.get("pair") else {}), "gates": v["gates"], "n_pass": v["n_pass"], "list": {str(n): [str(fs.codes[j]) for j in js] for n, js in v["list"].items()},
                                 "left": {str(n): [[str(fs.codes[j]), why] for j, why in x.items()] for n, x in v["left"].items()},
                                 "names": {str(fs.codes[j]): _s(fs.meta["name"].get(fs.codes[j])) for js in v["list"].values() for j in js},
                                 "avoid": [str(fs.codes[j]) for j in bad], "perf": v["perf"], "book": v["book"]}

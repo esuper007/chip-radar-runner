@@ -122,7 +122,8 @@ def compute(folder: Path) -> dict | None:
     cal, x = align(parts, fx)
     turn = {m: json.loads((folder / m / "nav.json").read_text())["turnover"] for m in MARKETS}
     fund = {s: combine(cal, {m: x[m]["b"].values for m in MARKETS}, w, cost=False) for s, w in SPLITS.items()}
-    vers = {m: list(G.VERSIONS[m]) for m in MARKETS}
+    vers = {m: list(G.VERSIONS[m]) + list(G.PAIRS.get(m, {})) for m in MARKETS}
+    vers["tw"] = [vk for vk in vers["tw"] if f"{vk}|M{G.N}|0" in x["tw"]]                         # results written before a version existed
     many = lambda y, m, k: [y[m][c].values for c in y[m] if c.rsplit("|", 1)[0] == k]            # one per adjustment day
     both = lambda c, vs, w, **kw: [combine(c, dict(zip(MARKETS, q)), w, **kw) for q in zip(*(vs[m] for m in MARKETS))]
     keys = [f"{f}{n}" for f in ("M", "Q") for n in G.SIZES]

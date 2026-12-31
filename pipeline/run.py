@@ -161,8 +161,9 @@ def cmd_build(a):
     lv = None
     if res:
         try:
-            live.record(st, fs.calendar[-1], res["versions"], fs.codes)
-            live.record_orders(st, fs.calendar[-1], res["versions"])
+            alone = {k: v for k, v in res["versions"].items() if not v.get("pair")}         # a pair follows the orders of its two versions
+            live.record(st, fs.calendar[-1], alone, fs.codes)
+            live.record_orders(st, fs.calendar[-1], alone)
             lv = live.evaluate(st, res["ctx"])
             st.push()                      # keep the day's list even if publishing fails later
         except Exception:

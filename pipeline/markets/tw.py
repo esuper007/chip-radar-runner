@@ -632,7 +632,8 @@ def update_revenue(store: Store, start: tuple[int, int] = (2013, 1), max_months:
 def revenue_factors(rev: pd.DataFrame, W) -> dict:
     """rev_yoy_3m   last three months together versus the same months a year ago (%)
     rev_accel    how much that growth improved versus three months earlier (pp)
-    rev_high     1 when the three-month average is the highest of the last twelve months"""
+    rev_high     1 when the three-month average is the highest of the last twelve months
+    rev_trend    three-month average versus the average of the last twelve months (%); below zero sales are fading"""
     r = rev.sort_values(["code", "ym"]).drop_duplicates(["code", "ym"], keep="last").copy()
     g = r.groupby("code")
     r3 = g["rev"].transform(lambda x: x.rolling(3, min_periods=3).sum())
@@ -644,7 +645,9 @@ def revenue_factors(rev: pd.DataFrame, W) -> dict:
     r["rev_accel"] = r["rev_yoy_3m"] - g["rev_yoy_3m"].shift(3)
     hi = g["_r3"].transform(lambda x: x.rolling(12, min_periods=10).max())
     r["rev_high"] = (r["_r3"] >= hi * 0.9999).astype("float32").where(hi.notna())
-    return {k: W(r, k, 45) for k in ("rev_yoy_3m", "rev_yoy", "rev_accel", "rev_high")}
+    r12 = g["rev"].transform(lambda x: x.rolling(12, min_periods=10).mean())
+    r["rev_trend"] = ((r["_r3"] / 3 / r12.where(r12 > 0) - 1) * 100).clip(-100, 500)
+    return {k: W(r, k, 45) for k in ("rev_yoy_3m", "rev_yoy", "rev_accel", "rev_high", "rev_trend")}
 
 
 # ---------------------------------------------------------------- 除權除息 (official adjustment events)

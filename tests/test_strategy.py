@@ -281,3 +281,56 @@ if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_"):
             f(); print("ok", k)
+
+
+def test_revenue_trend_needs_ten_months_and_uses_plain_averages():
+    from pipeline.markets.tw import revenue_factors
+    rev = [100.0] * 9 + [70.0] * 3 + [200.0] * 3
+    df = pd.DataFrame({"code": "1101", "ym": range(1, 16), "rev": rev, "rev_ly": 100.0})
+    got = revenue_factors(df, lambda r, k, _: r[k].to_numpy())["rev_trend"]
+    assert np.isnan(got[:9]).all()
+    assert np.isclose(got[11], (70 / np.mean(rev[:12]) - 1) * 100) and got[11] < 0 < got[14]
+
+
+def test_a_fading_fact_blocks_buying_and_sells(monkeypatch):
+    T, N = 60, 6
+    ctx = market(np.full((T, N), 50.0))
+    ctx.extra.update(buy=np.ones((T, N), bool))
+    V = {"rev_trend": np.full((T, N), 5.0)}
+    V["rev_trend"][40:, 0] = -1.0
+    V["rev_trend"][:, 1] = 0.0                                          # not above zero
+    V["rev_trend"][:, 2] = np.nan                                      # unknown: the holding is left alone
+    way = G.how(ctx, V, ("rev",), "rev")
+    assert way["exit_"] == 0.50 and G.how(ctx, V, ("rev",), "calm")["exit_"] == G.EXIT and G.how(ctx, V, ("big",), "calm")["bad"] is None
+    assert way["bad"][:, 1].all() and not way["bad"][:, 2].any() and not way["bad"][:40, 0].any()
+    monkeypatch.setattr(G, "START", 5)
+    tot = np.tile(np.linspace(1, .9, N), (T, 1))
+    sims, _, _ = G.run(ctx, tot, ctx.extra["buy"], "M", 3, core=False, kin=None, keep=0.0, **{**way, "exit_": 0.0})
+    for s in sims:
+        assert all(1 not in h for h in s.holdings.values())
+        assert all(0 not in h for t, h in s.holdings.items() if t >= 40) and any(0 in h for t, h in s.holdings.items() if t < 40)
+
+
+def test_two_versions_side_by_side():
+    ctx = market(np.full((300, 2), 50.0))
+    up, flat = np.full(300, np.nan), np.full(300, np.nan)
+    up[10:], flat[10:] = 1.001 ** np.arange(290), 1.0
+    sim = lambda nav: S.Sim(nav, 10, np.ones(300), 1.0, 0.0, [], {}, 1.0)
+    nav, w = G.halves(ctx, sim(up), sim(flat))
+    y = int(np.argmax(ctx.cal.year == 2021))
+    a, b = up[y] / 2, 0.5
+    left = a + b - abs(a - (a + b) / 2) * sum(S.COSTS["tw"])
+    assert nav[10] == 1 and np.isclose(nav[y], left) and np.isclose(nav[-1], left / 2 * (up[-1] / up[y] + 1)) and w > .5
+    h = lambda c, w, s, **k: {"c": c, "n": c, "d": "2026-01-05", "r": .1, "w": w, "k": 90, "s": s, **k}
+    base = {"last": "2026-01-12", "did": None, "today": True, "next": "2026-02-11", "closed": [], "left": []}
+    core = {"c": "2330", "n": "t", "d": "2015-01-05", "r": 1.0, "k": .6}
+    x = {**base, "held": [h("A", .1, "sell"), h("B", .1, "keep"), h("C", .1, "next", to=.06)], "buys": [{"c": "D", "n": "D", "w": .1}, {"c": "E", "n": "E", "w": .1}], "wait": ["F", "G"], "core": {**core, "w": .6}, "live": None}
+    z = {**base, "held": [h("A", .1, "sell"), h("B", .2, "sell"), h("E", .1, "keep")], "buys": [{"c": "D", "n": "D", "w": .1}], "wait": ["F", "B", "H"], "core": {**core, "w": .5}, "live": None}
+    m = G.merge(x, z, .5)
+    r = {q["c"]: q for q in m["held"]}
+    assert r["A"]["s"] == "sell" and np.isclose(r["A"]["w"], .1)
+    assert r["B"]["s"] == "keep" and np.isclose(r["B"]["w"], .15) and np.isclose(r["B"]["to"], .05)          # one of the two sells it
+    assert r["C"]["s"] == "next" and np.isclose(r["C"]["to"], .03)
+    assert np.isclose(r["E"]["w"], .05) and np.isclose(r["E"]["to"], .1)                                   # the other one buys it too
+    assert [(q["c"], q["w"]) for q in m["buys"]] == [("D", .1)] and m["wait"] == ["F", "G", "H"]
+    assert np.isclose(m["core"]["w"], .55) and m["core"]["do"] == "buy"
