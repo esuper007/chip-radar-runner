@@ -279,17 +279,29 @@ func (m *Market) alive(j int) bool {
 // most of the stocks that could be ranked the day before no longer can.
 func steady(rep *Report, m *Market) {
 	T := len(m.G.Cal)
-	n := make([]int, T)
-	for t := range n {
-		for j := range m.Px {
-			if m.Ok != nil && m.Ok[j][t] || m.Ok == nil && m.Liquid[j][t] {
-				n[t]++
+	days := func(what string, from int, in func(j, t int) bool) {
+		n := make([]int, T)
+		for t := max(0, from-20); t < T; t++ {
+			for j := range m.Px {
+				if in(j, t) {
+					n[t]++
+				}
 			}
 		}
+		watch(rep, m, what, n, from)
 	}
-	for t := 270; t < T; t++ {
+	days("stocks that can be ranked", 270, func(j, t int) bool { return m.Ok != nil && m.Ok[j][t] || m.Ok == nil && m.Liquid[j][t] })
+	for k, tot := range m.Tot { // and a table that the rule needs did not arrive: no totals
+		tot := tot
+		days("stocks with a total, "+k, T-60, func(j, t int) bool { return fin(tot[j][t]) && m.Ok[j][t] })
+	}
+}
+
+func watch(rep *Report, m *Market, what string, n []int, from int) {
+	T := len(n)
+	for t := from; t < T; t++ {
 		var near []int
-		for u := max(0, t-20); u <= min(T-1, t+20); u++ {
+		for u := max(0, t-20, from-20); u <= min(T-1, t+20); u++ {
 			if u != t {
 				near = append(near, n[u])
 			}
@@ -299,7 +311,7 @@ func steady(rep *Report, m *Market) {
 		if t >= T-5 {
 			least = .8
 		}
-		rep.add("count: stocks that can be ranked, day by day", iso(m.G.Cal[t]), float64(n[t]) >= least*float64(usual), n[t], usual)
+		rep.add("count: "+what+", day by day", iso(m.G.Cal[t]), float64(n[t]) >= least*float64(usual), n[t], usual)
 	}
 }
 
