@@ -24,6 +24,6 @@ jobs:
         with: { go-version-file: acceptance/recalc/go.mod, cache-dependency-path: acceptance/recalc/go.sum }
       - run: sudo apt-get install -y -q fonts-noto-cjk >/dev/null
       - name: Unit tests
-        run: python -m pytest -q tests
+        run: env -u GITHUB_ACTIONS python -m pytest -q tests      # the tests work on folders, not on the store
       - name: Invented markets, and deliberate mistakes that all have to be noticed
         run: python acceptance/mutants.py /tmp/invented
