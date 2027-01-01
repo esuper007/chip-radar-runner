@@ -53,6 +53,15 @@ func compareMix(rep *Report, store, dist string) {
 	for i, d := range t.Date {
 		rates[words.name[t.Code()[i]]][d] = t.Num["rate"][i]
 	}
+	if t.N == 0 { // no raw data next to the results: the rates that were checked together with Taiwan's results
+		var nv Nav
+		readJSON(filepath.Join(dist, "tw", "nav.json"), &nv)
+		if nv.Fx != nil {
+			for i, d := range nv.Fx.D {
+				rates["USDTWD"][parseDay(d)], rates["USDCNY"][parseDay(d)] = nv.Fx.Usd[i], nv.Fx.Usd[i]/nv.Fx.Cny[i]
+			}
+		}
+	}
 	last := func(x map[int32]float64, first int32) []float64 { // the last known value on every day
 		out := make([]float64, T)
 		ks := make([]int32, 0, len(x))
@@ -230,4 +239,40 @@ func compareMix(rep *Report, store, dist string) {
 		}
 	}
 	rep.add("mix: exchange rate", "", near4(obj(page, "fx", "usd"), last(rates["USDTWD"], 0)[T-1], 2), obj(page, "fx", "usd"), usd[T-1])
+}
+
+// compareRates: Taiwan dollars per US dollar and per yuan in the results against the central bank's table
+func compareRates(rep *Report, store string, nav *Nav) {
+	t := Load(store, "fx", "code", "rate")
+	usd, cny := map[int32]float64{}, map[int32]float64{}
+	for i, d := range t.Date {
+		switch words.name[t.Code()[i]] {
+		case "USDTWD":
+			usd[d] = t.Num["rate"][i]
+		case "USDCNY":
+			cny[d] = t.Num["rate"][i]
+		}
+	}
+	if nav.Fx == nil {
+		rep.add("nav: exchange rates", "there", len(usd) == 0, nil, len(usd))
+		return
+	}
+	u, c := nan, nan
+	seen := map[int32]bool{}
+	for i, s := range nav.Fx.D {
+		d := parseDay(s)
+		seen[d] = true
+		if x, ok := usd[d]; ok {
+			u = x
+		}
+		if x, ok := cny[d]; ok {
+			c = x
+		}
+		rep.add("nav: exchange rates", s, math.Abs(nav.Fx.Usd[i]-u) < 1e-6 && (c != c || math.Abs(nav.Fx.Cny[i]-u/c) < 1e-6), nav.Fx.Usd[i], u)
+	}
+	for d := range usd {
+		if _, both := cny[d]; both {
+			rep.add("nav: exchange rates", "day "+iso(d), seen[d], nil, iso(d))
+		}
+	}
 }

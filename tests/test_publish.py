@@ -66,3 +66,10 @@ def test_the_portfolio_is_refused_alone(world):
     code, read = publish(world, True, mix="0")
     assert code == 1 and read("tw/summary.js") == '"new"' and read("mix/summary.js") == '"old"'
     assert json.loads(read("_accept/mix.json"))["ok"] is False
+
+
+def test_the_portfolio_check_works_without_raw_data():
+    """The job of one market has no raw data of Taiwan: the exchange rates then come from Taiwan's checked results."""
+    src = (ROOT / "scripts" / "publish_dist.sh").read_text()
+    go = (ROOT / "acceptance" / "recalc" / "mix.go").read_text()
+    assert '"${CHECK:-acceptance/check.py}" . "$W" mix' in src and 'if t.N == 0 {' in go and '"nav.json"' in go

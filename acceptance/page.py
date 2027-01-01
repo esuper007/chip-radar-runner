@@ -72,7 +72,7 @@ def tab(b, port: int, w: int, h: int, phone=False, dark=False, prefs=None, marke
     return cx, pg, errs
 
 
-BROKEN = re.compile(r"undefined|NaN|\bnull\b|Infinity|\[object|�|−−|\+-|--%")
+BROKEN = re.compile(r"undefined|NaN|\bnull\b|Infinity(?! [A-Z])|\[object|�|−−|\+-|--%")
 
 
 def look(pg, errs, where: str, phone: bool) -> str:

@@ -74,7 +74,7 @@ def build(code: Path, work: Path, market: str, *cmds: str) -> bool:
 def verdict(code: Path, work: Path, market: str, check: str) -> tuple[bool, str]:
     """(passed, what was said)"""
     if check == "recalc":
-        r = sh(os.environ["RECALC"], "store", "dist", market, cwd=work)
+        r = sh(os.environ["RECALC"], "none" if market == "mix" else "store", "dist", market, cwd=work)
         said = [x for x in r.stdout.splitlines() if x.startswith("DIFF")]
         if "fields compared" not in r.stdout:
             return False, "the second program stopped: " + (r.stdout + r.stderr)[-200:]
@@ -107,7 +107,7 @@ def main() -> None:
         sh(sys.executable, "-m", "pipeline.mix", "dist", cwd=base, PYTHONPATH=str(ROOT))
     if not names:
         for m in ("tw", "us", "cn", "hk", "jp", "mix"):
-            r = sh(os.environ["RECALC"], *(["-study"] if m in ("tw", "us", "cn") else []), "store", "dist", m, cwd=base)
+            r = sh(os.environ["RECALC"], *(["-study"] if m in ("tw", "us", "cn") else []), "none" if m == "mix" else "store", "dist", m, cwd=base)
             print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-300:], flush=True)
             bad += r.returncode != 0
         for check in ("properties", "page"):
