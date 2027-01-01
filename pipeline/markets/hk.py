@@ -11,6 +11,7 @@ import datetime as dt
 import io
 import re
 
+import numpy as np
 import pandas as pd
 
 from ..common import http_get, log, log_fields_once, num
@@ -111,6 +112,57 @@ def fetch_shortsell_day(d: dt.date) -> pd.DataFrame:
     except Exception:
         return pd.DataFrame()                                # holiday, or no longer online
     return parse_shortsell_day(re.sub(r"<[^>]+>", "", txt), d)
+
+
+QUOTE_ROW = re.compile(r"^[*# ]*(\d{1,5}) (.{1,20}?)\s+([A-Z]{3})(?=\s)", re.M)
+
+
+def parse_quotes(txt: str, d: dt.date) -> pd.DataFrame:
+    """Official closes and volumes of a day. A stock has eight figures after its currency, whatever the line breaks: previous close, ask,
+    high, shares traded / close, bid, low, turnover. A suspended stock has none and is left out."""
+    a = txt.find("SALES RECORDS FOR ALL STOCKS", txt.rfind("PRV.CLO"))
+    txt = txt[txt.find("PRV.CLO"):a if a > 0 else None]
+    heads, rows = list(QUOTE_ROW.finditer(txt)), []
+    for m, nxt in zip(heads, [*heads[1:], None]):
+        v = re.findall(r"(?<!\S)(?:N/A|-|[\d,]+(?:\.\d+)?)(?!\S)", txt[m.end():nxt.start() if nxt else m.end() + 400])[:8]
+        if len(v) == 8 and int(m.group(1)) < 10000 and num(v[4]):
+            rows.append({"date": pd.Timestamp(d), "code": m.group(1).zfill(5), "close": num(v[4]), "volume": num(v[3]) or 0.0})
+    return pd.DataFrame(rows)
+
+
+def official_closes(store: Store) -> None:
+    """On half days the price source has no volumes, and closes from before the auction. The exchange's own file has both; it stays online
+    for about two months."""
+    from ..prices import QUIET
+    p = store.load("price", pd.Timestamp.today().normalize() - pd.Timedelta(days=58))
+    if p.empty:
+        return
+    quiet = (p["volume"].fillna(0) == 0).groupby(pd.to_datetime(p["date"])).mean()
+    have = store.dates("official")
+    for day in quiet.index[quiet > QUIET]:
+        if day.date() in have:
+            continue
+        try:
+            txt = http_get(f"https://www.hkex.com.hk/eng/stat/smstat/dayquot/d{day:%y%m%d}e.htm", retries=2).text
+        except Exception:
+            log.info("%s: no quotation file of the exchange (closed that day, or too long ago)", day.date())
+            continue
+        df = parse_quotes(re.sub(r"<[^>]+>", "", txt), day.date())
+        log.info("%s: %d official closes from the exchange", day.date(), len(df))
+        if len(df) >= 1000:
+            store.append("official", df)
+
+
+def with_official(price: pd.DataFrame, off: pd.DataFrame) -> pd.DataFrame:
+    """The exchange's close and volume instead of the source's. A close that is far off belongs to another share basis (a later split)."""
+    if off.empty or price.empty:
+        return price
+    k = price[["date", "code"]].assign(date=pd.to_datetime(price["date"])).merge(off.assign(date=pd.to_datetime(off["date"])), on=["date", "code"], how="left")
+    c, v = k["close"].values, k["volume"].values
+    with np.errstate(all="ignore"):
+        r = c / price["close"].values
+        ok = np.isfinite(r) & (np.abs(r - 1) < 0.1)
+    return price.assign(close=np.where(ok, c, price["close"]), adj_close=np.where(ok, price["adj_close"] * r, price["adj_close"]), volume=np.where(ok, v, price["volume"]))
 
 
 SFC_LINE = re.compile(r"^\s*(\d{1,5})\s+(.+?)\s+([\d,]+)\s+\$\s*([\d,]+)\s*$")

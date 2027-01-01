@@ -267,25 +267,17 @@ def opens(market: str, *args) -> None:
 
 
 def probe(market: str, *args) -> None:
-    """How the quarterly statement summary of MOPS can be read by a program: status, size and the page itself (kept in the private repo)."""
+    """hk: how the exchange's quotation file of a day looks and what the program reads in it (kept in the private repo)."""
+    import re
     from pathlib import Path as P
     from . import output
-    from .common import UA
-    import requests
-    out, form = [], {"encodeURIComponent": 1, "step": 1, "firstin": 1, "off": 1, "isQuery": "Y", "TYPEK": "sii", "year": 114, "season": "01"}
-    tries = [("POST", "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", form), ("GET", "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", form),
-             ("POST", "https://mopsov.twse.com.tw/mops/web/t163sb04", form), ("GET", "https://openapi.twse.com.tw/v1/opendata/t187ap06_L_ci", None),
-             ("POST", "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04", {**form, "year": 102, "season": "02"})]
-    for how, u, f in tries:
-        try:
-            r = requests.request(how, u, headers={"User-Agent": UA}, timeout=60, **({"data": f} if how == "POST" else {"params": f}))
-            r.encoding = "utf-8"
-            out.append({"how": how, "u": u, "s": r.status_code, "t": r.headers.get("content-type"), "n": len(r.content), "x": r.text[:4000], "code": "公司代號" in r.text})
-        except Exception as e:
-            out.append({"how": how, "u": u, "s": type(e).__name__})
-        time.sleep(8)
-        log.info("%s %s: %s, %s bytes, table %s", how, u.split("/")[-1], out[-1]["s"], out[-1].get("n"), out[-1].get("code"))
-    output.dump(P("dist/_research") / "mops.json", out)
+    from .common import http_get
+    from .run import mod
+    day = pd.Timestamp(args[0]).date()
+    t = re.sub(r"<[^>]+>", "", http_get(f"https://www.hkex.com.hk/eng/stat/smstat/dayquot/d{day:%y%m%d}e.htm", retries=2).text)
+    i, df = t.find("PRV.CLO"), mod("hk").parse_quotes(t, day)
+    log.info("%d characters, %d closes, %d with trades", len(t), len(df), int((df["volume"] > 0).sum()) if len(df) else 0)
+    output.dump(P("dist/_research") / "hkex.json", {"head": t[max(0, i - 800):i + 5000], "rows": df.head(40).astype(str).to_dict("records"), "all": [[c, x, v] for c, x, v in zip(df["code"], df["close"], df["volume"])] if len(df) else []})
 
 
 def quarterly(market: str, *args) -> None:

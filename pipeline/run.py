@@ -90,6 +90,11 @@ def cmd_prices(a):
             prices.update_fx(st)
         except Exception:
             log.exception("exchange rates failed")
+    if hasattr(m, "official_closes"):
+        try:
+            m.official_closes(st)
+        except Exception:
+            log.exception("official closes failed")
     if hasattr(m, "delisted_prices"):            # survivorship bias: add stocks that no longer trade
         try:
             m.delisted_prices(st)
@@ -123,7 +128,11 @@ def _factor_set(a, m, st):
             st._cache[name] = df[pd.to_datetime(df["date"]) <= pd.Timestamp(cut)]
         del df
     if not ref.empty:
-        st._cache["price"] = real_sessions(st.load("price"))
+        p = st.load("price")
+        if hasattr(m, "with_official"):
+            p = m.with_official(p, st.load("official"))
+        st._cache["price"] = real_sessions(p)
+        del p
     del ref
     fs = m.build_factors(st)
     log.info("factors: %d days x %d codes, %d factors", len(fs.calendar), len(fs.codes), len(fs.factors))
