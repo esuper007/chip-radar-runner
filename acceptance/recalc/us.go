@@ -201,20 +201,11 @@ func united(dir string, asof int32) *Market {
 		return t
 	}
 
-	dv, m20 := make([]float64, N), 0.0 // average traded value over all sessions
-	_ = m20
 	m.Value, m.Liquid = make(Mat, N), bools(N, T)
 	for j := 0; j < N; j++ {
-		a, s, n := make([]float64, T), 0.0, 0
+		a := make([]float64, T)
 		for t := range a {
 			a[t] = close[j][t] * vol[j][t]
-			if fin(a[t]) {
-				s += a[t]
-				n++
-			}
-		}
-		if n > 0 {
-			dv[j] = s / float64(n)
 		}
 		full, some := rollSum(a, 20, 12), rollSum(a, 20, 10)
 		for t := range a {
@@ -349,28 +340,55 @@ func united(dir string, asof int32) *Market {
 		}
 	}
 
-	// --- one security per company: the one most managers hold, then the most traded
-	holders := make([]float64, N)
-	for j := range holders {
-		n := 0
-		for _, d := range qs {
-			if q := quarters[d][j]; q != nil {
-				holders[j] += q.n
-				n++
-			}
-		}
-		if n > 0 {
-			holders[j] /= float64(n)
+	// --- one security per company: the one most managers held on average up to that day, then the most traded up to that day
+	family := map[int][]int{}
+	for j, c := range codes {
+		if k, ok := cik[c]; ok && k > 0 && k != 312070 { // only notes that track something else
+			family[k] = append(family[k], j)
 		}
 	}
-	main := map[int]int{}
-	for j, c := range codes {
-		k := cik[c]
-		if k == 312070 { // only notes that track something else
-			continue
+	mainDay := bools(N, T)
+	for _, js := range family {
+		best := make([]float64, T)
+		turn := make([]float64, T)
+		pick := make([]int, T)
+		for t := range pick {
+			pick[t], best[t] = -1, -1
 		}
-		if b, ok := main[k]; !ok || holders[j] > holders[b] || holders[j] == holders[b] && dv[j] > dv[b] {
-			main[k] = j
+		for _, j := range js {
+			avg, sum, n := make([]float64, T), 0.0, 0.0
+			for _, d := range qs {
+				if q := quarters[d][j]; q != nil {
+					sum += q.n
+					n++
+					for t := g.From(d) + 32; t < T; t++ {
+						avg[t] = math.Round(sum/n*1e6) / 1e6
+					}
+				}
+			}
+			s, k := 0.0, 0.0
+			for t := 0; t < T; t++ {
+				if v := close[j][t] * vol[j][t]; fin(v) {
+					s += v
+					k++
+				}
+				if k == 0 { // not traded yet
+					continue
+				}
+				x := s / k
+				if avg[t] > best[t] || avg[t] == best[t] && x > turn[t] {
+					best[t], turn[t], pick[t] = avg[t], x, j
+				}
+			}
+		}
+		for t, j := range pick {
+			if j < 0 { // none of them has traded yet: a company with one security has nothing to choose
+				if len(js) == 1 {
+					mainDay[js[0]][t] = true
+				}
+				continue
+			}
+			mainDay[j][t] = true
 		}
 	}
 
@@ -398,13 +416,13 @@ func united(dir string, asof int32) *Market {
 			}
 		}
 	}
-	hs.Str["code"] = make([]int32, hs.N)
-	for i := range hs.Date {
-		hs.Str["code"][i] = -1
-		if j, ok := main[int(hs.Num["cik"][i])]; ok {
-			hs.Str["code"][i] = codes[j]
+	each := &Table{Num: map[string][]float64{}, Str: map[string][]int32{}}
+	for i := range hs.Date { // one row for every security of the company
+		for _, j := range family[int(hs.Num["cik"][i])] {
+			each.Date, each.Str["code"], each.Num["shares"], each.N = append(each.Date, hs.Date[i]), append(each.Str["code"], codes[j]), append(each.Num["shares"], hs.Num["shares"][i]), each.N+1
 		}
 	}
+	hs = each
 	since(hs, 0)
 	toToday(g, later, hs, "shares", hs.Code())
 	order, same1 := make([]int32, hs.N), map[[2]int32]int{}
@@ -434,7 +452,7 @@ func united(dir string, asof int32) *Market {
 	for j := range hw {
 		x, next := hw[j], nan
 		for t := T - 1; t >= 0 && !oldRules; t-- { // before the first report nobody knew the number
-			if !(x[t] > 0) {
+			if !(x[t] > 0) || !mainDay[j][t] {
 				x[t] = nan
 			}
 		}
@@ -505,17 +523,13 @@ func united(dir string, asof int32) *Market {
 		}
 	}
 	ratio = carry(ratio, -1)
-	isMain := map[int]bool{}
-	for _, j := range main {
-		isMain[j] = true
-	}
 	for j := range good {
 		c := good[j]
 		for t := range c {
 			if !fin(c[t]) {
 				c[t] = close[j][t] * held[j][t] * ratio[t]
 			}
-			if !isMain[j] {
+			if !mainDay[j][t] {
 				c[t] = nan
 			}
 		}

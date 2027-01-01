@@ -135,7 +135,9 @@ def test_us_company_sizes():
     cik = pd.Series({"GOOG": 1, "GOOGL": 1, "XEL": 2, "XELLL": 2, "VXX": 312070, "ZZZ": np.nan})
     dv = pd.Series({"GOOG": 9.0, "GOOGL": 8.0, "XEL": 1.0, "XELLL": 5.0, "VXX": 50.0})
     n = pd.Series({"GOOG": 2700, "GOOGL": 2900, "XEL": 800})
-    assert main_security(cik, dv, n).to_dict() == {1: "GOOGL", 2: "XEL"}
+    days = pd.bdate_range("2026-01-01", periods=3)
+    one = main_security(cik, pd.DataFrame([dv] * 3, index=days).reindex(columns=cik.index), pd.DataFrame([n], index=days[1:2]))
+    assert [list(one.columns[r]) for r in one.values] == [["GOOG", "XELLL"], ["GOOGL", "XEL"], ["GOOGL", "XEL"]]      # before the first report the one that is traded most
 
     x = class_codes(pd.DataFrame({"code": ["BRKB", "BRK/B", "AAPL", "BFB"], "v": 1}), pd.Index(["BRK-B", "AAPL", "BFB", "BF-B"]))
     assert list(x["code"]) == ["BRK-B", "BRK-B", "AAPL", "BFB"]                      # BFB is a listed code of its own here

@@ -78,7 +78,7 @@ def check(store: Path, market: str, n: int = 30) -> dict:
         return {"name": "第二來源抽查", "asked": 0, "found": 0, "wrong": 0, "ok": None, "why": "每檔都已和 Yahoo 比對，另見資料檢查"}
     mine, day = sample(store, market, n)
     codes = list(mine.index)
-    got = {"us": lambda: nasdaq(codes, day) or tencent(codes, lambda c: "us" + c.replace("-", ".")), "cn": lambda: tencent(codes, lambda c: ("sh" if c[0] == "6" else "sz") + c), "hk": lambda: tencent(codes, lambda c: "hk" + c), "jp": lambda: stooq(codes, day, "jp")}[market]()
+    got = {"us": lambda: tencent(codes, lambda c: "us" + c.replace("-", ".")) or nasdaq(codes, day), "cn": lambda: tencent(codes, lambda c: ("sh" if c[0] == "6" else "sz") + c), "hk": lambda: tencent(codes, lambda c: "hk" + c), "jp": lambda: stooq(codes, day, "jp")}[market]()
     same_day = {c: p for c, (d, p) in got.items() if d == day.replace("-", "")}
     wrong = [c for c, p in same_day.items() if abs(p / mine[c] - 1) > .002]
     enough = len(same_day) >= .5 * len(codes)
