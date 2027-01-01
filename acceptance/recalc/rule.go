@@ -49,6 +49,7 @@ const (
 	baseSlip = 0.001
 	minAge   = 250
 	start    = 260
+	known    = 60 // sessions after which it is known that a stock will not trade again
 	keepAt   = 0.85
 	capInd   = 0.30
 	capKin   = 0.30
@@ -534,7 +535,7 @@ func (m *Market) Follow(R *RuleDef, v Version, p Phase, n int, orders map[int][]
 		return s
 	}
 	canSell := func(j, t int) bool {
-		if t > lastTrade[j] {
+		if t > lastTrade[j]+known {
 			return true
 		}
 		return fin(m.Px[j][t]) && !(R.Limit > 0 && m.Ret[j][t] <= -R.Limit)
@@ -701,7 +702,7 @@ func (m *Market) stays(R *RuleDef, v Version, j, t int, adjust bool, last, T int
 	r := m.Rank[v.Key][j][t]
 	if r != r {
 		if !fin(m.Px[j][t]) { // halted: left alone, unless it never trades again
-			return !(t > last && last < T-60)
+			return t <= last+known
 		}
 		if !oldRules && !adjust && m.Ok[j][t] { // still tradable, only a chip figure is missing: the adjustment day decides
 			return true

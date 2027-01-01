@@ -104,10 +104,10 @@ def test_halted_is_kept_delisted_is_closed():
     ctx = market(px)
     rank = np.where(np.isfinite(px), 0.9, np.nan)
     k = G.keep_mask(ctx, rank, np.array([20, 55]))
-    assert k[:, 0].all() and k[:, 1].all() and k[:100, 2].all() and not k[100:, 2].any()
+    assert k[:, 0].all() and k[:, 1].all() and k[:160, 2].all() and not k[160:, 2].any()           # known 60 sessions after its last one
     sim = S.simulate(ctx, np.arange(20, T), np.isfinite(px), k, np.tile([1.0, 2.0, 3.0], (T, 1)), 3, costs=(0, 0))
     out = [t for t in sim.trades if t[2] == 2]
-    assert len(out) == 1 and out[0][1] == 101 and np.isclose(sim.nav[-1], 1.0)
+    assert len(out) == 1 and out[0][1] == 161 and np.isclose(sim.nav[-1], 1.0)
 
 
 def test_stock_at_index_weight():
@@ -334,3 +334,25 @@ def test_two_versions_side_by_side():
     assert np.isclose(r["E"]["w"], .05) and np.isclose(r["E"]["to"], .1)                                   # the other one buys it too
     assert [(q["c"], q["w"]) for q in m["buys"]] == [("D", .1)] and m["wait"] == ["F", "G", "H"]
     assert np.isclose(m["core"]["w"], .55) and m["core"]["do"] == "buy"
+
+
+def test_a_missing_gate_gives_no_total_and_is_sold_on_the_adjustment_day():
+    """Without the figures of a gate that has to be passed there is no total; a holding waits for the adjustment day and is sold then."""
+    T = 80
+    ctx = market(np.full((T, 3), 100.0))
+    g = {k: np.full((T, 3), .9) for k in ("big", "short", "price", "rev", "holders", "dealer")}
+    g["rev"][30:, 1] = np.nan                                     # its revenue is no longer reported
+    g["holders"][30:, 2] = np.nan                                 # only counts in the total: the others decide
+    ctx.market = "tw"
+    tot = G.total(ctx, g, list(g))
+    assert np.isfinite(tot[:30]).all() and np.isnan(tot[30:, 1]).all() and np.isfinite(tot[30:, 2]).all()
+    k = G.keep_mask(ctx, np.where(np.isfinite(tot), .9, np.nan), np.array([20, 50]))
+    assert k[30:50, 1].all() and not k[50, 1] and k[:, 2].all()
+
+
+def test_not_on_a_complete_list_is_none_on_a_missing_list_unknown():
+    cal, codes = pd.bdate_range("2026-01-01", periods=4), pd.Index(["a", "b"])
+    rows = pd.DataFrame([{"date": d, "code": f"x{i}"} for d in cal[:2] for i in range(60)] + [{"date": cal[2], "code": "x1"}])      # the third day came with one row only
+    from pipeline.factors import listed
+    on = listed(rows, ["A"] * len(rows), ["A", "B"], cal, codes, keep=1)
+    assert on["a"].tolist()[:2] == [True, True] and not on["a"].iloc[3] and not on["b"].any()

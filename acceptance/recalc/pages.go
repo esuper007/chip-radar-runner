@@ -6,6 +6,7 @@ import (
 	"math"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 type O = map[string]interface{}
@@ -332,6 +333,32 @@ func compareSummary(rep *Report, m *Market, R *RuleDef, folios map[string]*Folio
 		}
 	}
 	rep.add("count: ranked stocks", "", int(num(obj(s, "n_ok"))) == n, obj(s, "n_ok"), n)
+	// the rule's numbers that the page puts into its sentences
+	top := 0.0
+	if R.Top > 0 {
+		top = float64(R.Top)
+	}
+	for k, v := range map[string]float64{"keep": (1 - keepAt) * 100, "exit": 60, "pass": 50, "cap": capInd * 100, "anchor": float64(R.Anchor), "min_value": R.MinValue, "top": top} {
+		x := obj(s, "rule", k)
+		rep.add("rule: numbers on the page", k, x == nil && v == 0 || near4(x, v, 2), x, v)
+	}
+	rep.add("rule: numbers on the page", "since", text(obj(s, "rule", "oos_from")) == "2021-01-01", obj(s, "rule", "oos_from"), nil)
+	rep.add("rule: numbers on the page", "theme", near4(obj(s, "rule", "kin", "cap"), capKin*100, 2) && near4(obj(s, "rule", "kin", "corr"), kinCorr, 2), obj(s, "rule", "kin"), nil)
+	grow, cost := list(obj(s, "rule", "grow")), list(obj(s, "rule", "cost"))
+	rep.add("rule: numbers on the page", "grow", len(grow) == 2 && num(grow[0]) == 2 && num(grow[1]) == 1.5, grow, nil)
+	rep.add("rule: numbers on the page", "cost", len(cost) == 2 && near4(cost[0], R.Buy, 5) && near4(cost[1], R.Sell, 5), cost, []float64{R.Buy, R.Sell})
+	for _, v := range R.Versions {
+		rep.add("rule: numbers on the page", v.Key, near4(obj(s, "v", v.Key, "exit"), (1-v.Exit)*100, 2), obj(s, "v", v.Key, "exit"), v.Exit)
+		var g []string
+		for _, x := range list(obj(s, "v", v.Key, "gates")) {
+			g = append(g, text(x))
+		}
+		rep.add("rule: gates of the version", v.Key, strings.Join(g, ",") == strings.Join(v.Gates, ","), g, v.Gates)
+	}
+	for k, g := range R.Gates {
+		x := obj(s, "gates", k)
+		rep.add("rule: gates on the page", k, near4(obj(x, "floor"), g.Floor*100, 2) && int(num(obj(x, "weight"))) == g.Weight && (obj(x, "need") == true) == g.Need && (obj(x, "free") == true) == g.Free && len(list(obj(x, "inputs"))) == len(g.In), x, g)
+	}
 	rep.add("summary: day", "", text(obj(s, "asof")) == iso(m.G.Cal[t]), obj(s, "asof"), iso(m.G.Cal[t]))
 	if m.Core >= 0 {
 		rep.add("core: weight in the fund", "", near4(obj(s, "rule", "core", "w"), m.CoreW[t], 4), obj(s, "rule", "core", "w"), m.CoreW[t])

@@ -166,7 +166,7 @@ def taiwan(root: Path, seed: int = 1, n: int = 110) -> None:
     ind = ["半導體", "光電", "鋼鐵", "航運", "", "食品", "通信網路", "金融保險"]
     put("universe", pd.DataFrame({"code": codes, "name": ["股" + c for c in codes], "industry": [ind[int(x)] for x in rng.integers(0, 8, n)], "mkt": mk.values, "date": cal[-1]}))
     bench(root, "tw", cal, rng)
-    put("fx", pd.concat([pd.DataFrame({"date": cal, "code": c, "rate": v, "src": "official"}) for c, v in (("USDTWD", 31.5), ("USDCNY", 7.1))]))
+    put("fx", pd.concat([pd.DataFrame({"date": cal, "code": c, "rate": v * np.exp(np.cumsum(np.random.default_rng(len(c) + int(v)).normal(0, .004, len(cal)))), "src": "official"}) for c, v in (("USDTWD", 31.5), ("USDCNY", 7.1))]))
 
 
 def bench(root: Path, market: str, cal, rng) -> None:
@@ -217,8 +217,8 @@ def america(root: Path, seed: int = 2, n: int = 130) -> None:
         later.loc[later.index < r.date, r.code] *= r.ratio
     base = pd.Series(np.round(rng.lognormal(18.5, 1, n)), index=codes)
     qs = pd.date_range("2022-03-31", END, freq="QE")
-    hist = [{"date": q + pd.Timedelta(days=30), "cik": cik[c], "shares": round(base[c] * (1 + .01 * i) / later[c].asof(max(q + pd.Timedelta(days=30), cal[0])))} for i, q in enumerate(qs) for j, c in enumerate(codes) if c != "QQ-B" and j not in (14, 15, 16) and not (j in (17, 18) and i > 2)]
-    put("shares_hist", pd.DataFrame(hist))                         # three companies never reported, two stopped three years ago
+    hist = [{"date": q + pd.Timedelta(days=30), "cik": cik[c], "shares": round(base[c] * (1 + .01 * i) / later[c].asof(max(q + pd.Timedelta(days=30), cal[0])))} for i, q in enumerate(qs) for j, c in enumerate(codes) if c != "QQ-B" and j not in (14, 15, 16) and not (j in (17, 18) and i > 2) and not (20 <= j < 60 and i < 11)]
+    put("shares_hist", pd.DataFrame(hist))                         # three companies never reported, two stopped three years ago, forty only report since the end of 2024
     put("shares", pd.DataFrame([{"cik": cik[c], "shares": base[c], "end": "2026-07-28", "date": cal[-1]} for j, c in enumerate(codes) if j not in (14, 15, 16, 17, 18) and c != "QQ-B"]))
     cusip = {c: f"{i:08d}{i % 10}" for i, c in enumerate(codes)}
     rows = []

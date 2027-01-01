@@ -84,10 +84,11 @@ def look(pg, errs, where: str, phone: bool) -> str:
     if errs:
         fail("error in the browser", f"{where}: {errs[:2]}")
         errs.clear()
-    if pg.evaluate("document.documentElement.scrollWidth>innerWidth+1"):
+    W = pg.viewport_size["width"]                                      # not innerWidth: a phone zooms out to fit a page that is too wide
+    if pg.evaluate("document.documentElement.scrollWidth") > W + 1:
         fail("page is wider than the screen", where)
-    out = pg.evaluate("""()=>{const W=innerWidth,o=[];for(const e of document.querySelectorAll('.panel:not([hidden]) *')){const r=e.getBoundingClientRect();if(!r.width||!r.height||r.right<=W+2)continue;
-      let q=e,ok=false;while(q=q.parentElement){const s=getComputedStyle(q).overflowX;if(s==='auto'||s==='scroll'||s==='hidden'){ok=true;break}}if(!ok&&!e.closest('svg'))o.push(e.tagName+'.'+e.className+' '+(e.innerText||'').slice(0,30))}return o.slice(0,3)}""")
+    out = pg.evaluate("""W=>{const o=[];for(const e of document.querySelectorAll('.panel:not([hidden]) *')){const r=e.getBoundingClientRect();if(!r.width||!r.height||r.right<=W+2)continue;
+      let q=e,ok=false;while(q=q.parentElement){const s=getComputedStyle(q).overflowX;if(s==='auto'||s==='scroll'||s==='hidden'){ok=true;break}}if(!ok&&!e.closest('svg'))o.push(e.tagName+'.'+e.className+' '+(e.innerText||'').slice(0,30))}return o.slice(0,3)}""", W)
     if out:
         fail("something sticks out of the page", f"{where}: {out}")
     return t
@@ -175,6 +176,22 @@ def claims(t: str, s: dict, ver: str, where: str) -> None:
                        ):
         if (said in t or said in json.dumps(s["gates"], ensure_ascii=False)) and not true:
             fail("a sentence about a fact is not true", f"{where}: {said}")
+
+
+def facts_table(pg, s: dict, where: str) -> None:
+    """成績與依據: every line of the table of single facts."""
+    rows = pg.evaluate("[...document.querySelectorAll('#proofBody details table tbody tr')].map(r=>[...r.cells].map(c=>c.innerText.trim())).filter(r=>r.length===7)")
+    got = {r[0]: r for r in rows}
+    sg = lambda x: "—" if x is None else ("+" if round(x * 100, 1) > 0 else "") + pct(x)
+    for f in s["study"].get("facts") or []:
+        r = got.get(f["label"])
+        if not r:
+            fail("single facts: line is missing", f"{where}: {f['label']}")
+            continue
+        t = "—" if f["t"] is None else f"{f['t']:.1f}"
+        near = {t} if f["t"] is None else {t, f"{f['t'] + .005:.1f}", f"{f['t'] - .005:.1f}"}
+        if r[3] != f"{f['pos']}／{f['years']}" or r[4].replace("-0.0", "0.0") not in {x.replace("-0.0", "0.0") for x in near} or not {r[2]} & {sg(f["x"] + q) for q in (0, 5e-5, -5e-5)} or not {r[5]} & {sg(None if f["oos"] is None else f["oos"] + q) for q in (0, 5e-5, -5e-5)}:
+            fail("single facts: figures", f"{where}: {r}")
 
 
 OWN = {"buy": ("買進", "偏強"), "sell": ("賣出", "轉弱"), "hold": ("續抱，不加碼",), "doubt": ("觀望",), "fail": (), "none": ()}
@@ -270,6 +287,7 @@ def main() -> None:
                         if ver:
                             market_page(pg, t, s, ver, key, where)
                             claims(t, s, ver, where)
+                            facts_table(pg, s, where)
                         cx.close()
                 if (dist / m / "own.js").exists():
                     cx, pg, errs = tab(b, port, w, h, phone, dark, market="own")

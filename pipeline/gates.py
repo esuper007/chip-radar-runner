@@ -335,12 +335,13 @@ def phases(market: str, freq: str, few: bool = False) -> list:
 
 def keep_mask(ctx: S.Ctx, r: np.ndarray, sched: np.ndarray, keep: float = KEEP, exit_: float | None = EXIT) -> np.ndarray:
     """Which holdings survive each day: best 15% on adjustment days, better than 40% on the others. A stock halted that
-    day has no rank and is left alone; one that never trades again (delisted, merged) is closed at its last price. One that trades
+    day has no rank and is left alone; one that never trades again (delisted, merged) is closed at its last price, but only GONE sessions later: on
+    the evening of its last trade nobody knew that it was the last. One that trades
     and is large enough but lacks a chip figure stays until the next adjustment day, and is sold if the figure is still missing then."""
     traded = np.isfinite(ctx.px)
     T = len(traded)
     last = np.where(traded.any(axis=0), T - 1 - np.argmax(traded[::-1], axis=0), -1)
-    gone = (np.arange(T)[:, None] > last[None, :]) & (last < T - 60)[None, :]
+    gone = np.arange(T)[:, None] > last[None, :] + S.GONE
     z = np.where(np.isfinite(r), r, np.where(traded | gone, 0.0, 1.0))
     k = np.ones_like(ctx.ok) if exit_ is None else (z >= exit_) | (ctx.ok & ~np.isfinite(r))
     k[sched] = z[sched] >= keep

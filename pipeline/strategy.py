@@ -34,6 +34,7 @@ SAME_RANK = 9          # decimals of an average of percentiles: two stocks with 
 LIMIT_UP = {"tw": 0.095, "cn": 0.095}          # a close this far up is usually locked limit-up: the order would not fill
 # smallest average daily traded value (local currency) for a stock to be on the list
 MIN_VALUE = {"tw": 30e6, "us": 10e6, "cn": 100e6, "hk": 20e6, "jp": 200e6}
+GONE = 60                                       # sessions without a trade after which a stock that never trades again is written off at its last price
 MIN_AGE = 250                                   # trading days of history before a stock is ranked: a one-year high needs a year, and
                                                 # right after a listing every holder count changes for reasons that say nothing
 
@@ -197,8 +198,8 @@ def simulate(ctx: Ctx, sched: np.ndarray, can_buy: np.ndarray, keep: np.ndarray,
     cj, cw, cdays = (core[0], core[1], {int(x) for x in core[2]}) if core else (-1, None, set())
 
     def sellable(j, t):
-        """A halted stock and one locked limit-down cannot be sold that day; a delisted one is closed at its last price."""
-        if t > last_trade[j]:
+        """A halted stock and one locked limit-down cannot be sold that day; a delisted one is closed at its last price once that is known."""
+        if t > last_trade[j] + GONE:
             return True
         return traded[t, j] and not (lim and ctx.ret[t, j] <= -lim)
 

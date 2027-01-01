@@ -192,8 +192,12 @@ func compareMix(rep *Report, store, dist string) {
 		}
 		rep.add("mix: adjustment days", id, len(ps) == 9, len(ps), 9)
 		samePerf(rep, "mix: all years", id, obj(pg, "full"), trim(mk.average(ps, 0, T-1)))
-		samePerf(rep, "mix: before 2021", id, obj(pg, "is"), trim(mk.average(ps, 0, split-1)))
-		samePerf(rep, "mix: since 2021", id, obj(pg, "oos"), trim(mk.average(ps, split, T-1)))
+		if split > 60 { // three months before 2021 are needed to split the record
+			samePerf(rep, "mix: before 2021", id, obj(pg, "is"), trim(mk.average(ps, 0, split-1)))
+			samePerf(rep, "mix: since 2021", id, obj(pg, "oos"), trim(mk.average(ps, split, T-1)))
+		} else {
+			rep.add("mix: before 2021", id, obj(pg, "is") == nil && obj(pg, "oos") == nil, obj(pg, "oos"), nil)
+		}
 		samePerf(rep, "mix: page's own day", id, obj(pg, "own"), trim(mk.average(ps[:1], 0, T-1)))
 		more := 0.0
 		for _, m := range trio {
