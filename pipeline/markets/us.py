@@ -845,7 +845,7 @@ def company_value(mcap: pd.DataFrame, held: pd.DataFrame | None, value20: pd.Dat
         if held is None:
             return good
         held = held.where(held > 0)
-        ratio = (good / held).median(axis=1).ffill().astype("float32")
+        ratio = (good / held).median(axis=1).ffill()
     return good.where(good.notna(), held.mul(ratio, axis=0))
 
 
@@ -979,7 +979,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     fs_.raw = trading_context(px, vol, close)
     size = company_value(close * sh, None if held is None else close * held, fs_.raw["value20"])
     size = size.where(one)
-    fs_.raw["mcap"] = size.astype("float32")
+    fs_.raw["mcap"] = size.astype("float64")
     fs_.raw["traded"] = raw_close.iloc[-300:]                         # closes as traded, to see what a holder was paid
     log.info("company sizes: %d known, %d of them from what funds hold", int(fs_.raw["mcap"].iloc[-1].notna().sum()),
              int((fs_.raw["mcap"].iloc[-1].notna() & ~(sh.iloc[-1] > 0)).sum()))

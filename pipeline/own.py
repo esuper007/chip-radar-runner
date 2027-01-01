@@ -143,7 +143,7 @@ class Data:
                 if (np.isfinite(x) & self.ok).sum() < 0.05 * self.ok.sum():
                     continue
                 self.level["O", k], self.level["C", k] = own_level(x), S.pct_rank(x, self.ok)
-        self.size = S.pct_rank(np.asarray(size if size is not None else value20, "float32")[w], self.ok)
+        self.size = S.pct_rank(np.asarray(size if size is not None else value20)[w], self.ok)
         self.y = {h: self.outcome(ctx, h) for h in (H, 60)}
 
     def outcome(self, ctx, h: int) -> np.ndarray:

@@ -1134,7 +1134,7 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     fs_.raw = trading_context(px, vol, close)
     fs_.raw["age"] = official.notna().cumsum()                      # sessions since the listing on one of the two exchanges
     fs_.raw.update({f"fill_{k}": v for k, v in fill.items()})
-    fs_.raw["mcap"] = (close * sh).astype("float32")
+    fs_.raw["mcap"] = (close * sh).astype("float64")
     fs_.raw["traded"] = W(quote, "close").iloc[-300:]                 # closes as traded, to see what a holder was paid
     fs_.raw["trust_amt"] = (tr * close).astype("float32")           # 投信當日買賣超金額
     fs_.raw["punish"] = under_disposition(store.load("punish"), cal, codes)
