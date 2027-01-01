@@ -132,13 +132,13 @@ func (m *Market) technical(weeks []int) map[string]Mat {
 			al[t] = nan
 			if fin(ma[50][t]) {
 				al[t] = 0
-				if ma[10][t] > ma[22][t] {
+				if ma[10][t]/ma[22][t]-1 > 1e-9 {
 					al[t]++
 				}
-				if ma[22][t] > ma[50][t] {
+				if ma[22][t]/ma[50][t]-1 > 1e-9 {
 					al[t]++
 				}
-				al[t] += .001 * math.Max(-1, math.Min(1, b50[t]))
+				al[t] += .001 * same(math.Max(-1, math.Min(1, b50[t])), 6)
 			}
 			rs[t] = u[t] / (u[t] + d[t])
 			hi[t], low[t], vo[t] = p[t]/mx[t]-1, p[t]/-mn[t]-1, val[t]/vm[t]-1
@@ -356,6 +356,247 @@ func strongest(r []fitted, j int, by func(f *fitted) float64) []int {
 	return ix
 }
 
+// scores of every year from the slopes that were known on its first row
+func (o *owner) scores(alone bool) (Mat, []fitted) {
+	sc := o.grid()
+	var last []fitted
+	for y := firstY; y <= o.year[o.W-1]; y++ {
+		row := -1
+		for i := range o.w {
+			if o.year[i] == y {
+				row = i
+				break
+			}
+		}
+		if row < 0 || o.known(row, ahead) < minWeeks {
+			continue
+		}
+		r := o.fit(row, alone)
+		if r == nil {
+			continue
+		}
+		last = r
+		for j := 0; j < o.N; j++ {
+			top := strongest(r, j, func(f *fitted) float64 { return f.rank[j] })[:min(best8, len(r))]
+			for i := row; i < o.W && o.year[i] == y; i++ {
+				s, n := 0.0, 0
+				for _, q := range top {
+					if v := r[q].s.x[i][j]; fin(v) {
+						s += (v - .5) * r[q].use[j]
+						n++
+					}
+				}
+				if n >= best8/2 {
+					sc[i][j] = float64(float32(s / float64(n)))
+				}
+			}
+		}
+	}
+	return sc, last
+}
+
+// held: in from a week with a signal until one that ends it
+func (o *owner) gain(x Mat, up bool, q float64, cost [2]float64, beyond Mat, year map[int]int, sum, sq [][]float64) {
+	for j := 0; j < o.N; j++ {
+		in := false
+		for i := 0; i < o.W; i++ {
+			v := float64(float32(x[i][j]))
+			if !up {
+				v = float64(1 - float32(v))
+			}
+			was := in
+			in = in && !(v < .5) || v >= float64(float32(q)) && o.buy[i][j]
+			g := 0.0
+			if in {
+				g = beyond[i][j]
+			}
+			if in && !was {
+				g -= cost[0]
+			} else if was && !in {
+				g -= cost[1]
+			}
+			y := year[o.year[i]]
+			sum[y][j] += g
+			sq[y][j] += g * g
+		}
+	}
+}
+
+// lesson: what the best past rule of every stock earned in the year after it was chosen
+func (o *owner) lesson(rep *Report, page interface{}) {
+	m, T := o.m, len(o.m.G.Cal)
+	year, years, weeks := map[int]int{}, []int{}, []float64{}
+	for _, y := range o.year {
+		if _, ok := year[y]; !ok {
+			year[y] = len(years)
+			years, weeks = append(years, y), append(weeks, 0)
+		}
+		weeks[year[y]]++
+	}
+	fund := make([]float64, T)
+	c := 1.0
+	for t := range fund {
+		if fin(m.Bench[t]) {
+			c *= 1 + m.Bench[t]
+		}
+		fund[t] = c
+	}
+	x, can := o.grid(), make([][]float64, len(years))
+	for y := range can {
+		can[y] = make([]float64, o.N)
+	}
+	for j := range m.Px {
+		p := carry(m.Px[j], -1)
+		for i := range o.w {
+			x[i][j] = 0
+			if i+1 < o.W {
+				a, b := min(o.w[i]+1, T-1), min(o.w[i+1]+1, T-1)
+				r := p[b]/p[a] - 1
+				if !fin(r) {
+					r = 0
+				}
+				x[i][j] = math.Max(-.7, math.Min(1.5, r)) - (fund[b]/fund[a] - 1)
+			}
+			if o.buy[i][j] {
+				can[year[o.year[i]]][j] += 1 / weeks[year[o.year[i]]]
+			}
+		}
+	}
+	type rule struct{ sum, sq [][]float64 }
+	var all []rule
+	for _, l := range o.lev {
+		for _, up := range []bool{true, false} {
+			for _, q := range []float64{.6, .8} {
+				r := rule{make([][]float64, len(years)), make([][]float64, len(years))}
+				for y := range years {
+					r.sum[y], r.sq[y] = make([]float64, o.N), make([]float64, o.N)
+				}
+				o.gain(l.x, up, q, [2]float64{rules[m.Name].Buy, rules[m.Name].Sell}, x, year, r.sum, r.sq)
+				all = append(all, r)
+			}
+		}
+	}
+	var past, next, plus []float64
+	from, to := 0, 0
+	for i, y := range years {
+		if y < firstY || weeks[i] < 26 {
+			continue
+		}
+		n, a, b, p := 0.0, 0.0, 0.0, 0.0
+		for j := 0; j < o.N; j++ {
+			seen, w := 0.0, 0.0
+			for q := 0; q < i; q++ {
+				seen += can[q][j]
+				w += weeks[q]
+			}
+			if seen < 2-1e-9 || can[i][j] <= .5+1e-9 {
+				continue
+			}
+			top, mu, got := math.Inf(-1), 0.0, 0.0
+			for _, r := range all {
+				s, z := 0.0, 0.0
+				for q := 0; q < i; q++ {
+					s += r.sum[q][j]
+					z += r.sq[q][j]
+				}
+				if v := same(s/w/math.Sqrt(math.Max(z/w-s/w*s/w, 1e-9)), 7); v > top {
+					top, mu, got = v, s/w, r.sum[i][j]
+				}
+			}
+			n++
+			a += mu * 50
+			b += got / weeks[i] * 50
+			if got > 0 {
+				p++
+			}
+		}
+		if n > 0 {
+			past, next, plus = append(past, a/n), append(next, b/n), append(plus, p/n)
+			if from == 0 {
+				from = y
+			}
+			to = y
+		}
+	}
+	mid := 0
+	for mid < o.W && o.year[mid] < 2021 {
+		mid++
+	}
+	half := func(l Mat, j, lo, hi int) slope {
+		var a, c []float64
+		for i := lo; i < hi; i++ {
+			if fin(l[i][j]) && fin(o.y20[i][j]) && o.ok[i][j] {
+				a, c = append(a, l[i][j]), append(c, math.Max(-.6, math.Min(.6, o.y20[i][j])))
+			}
+		}
+		return slopeOf(a, c)
+	}
+	var luck []float64
+	for _, l := range o.lev {
+		one, two := make([]float64, o.N), make([]float64, o.N)
+		n := 0
+		for j := range one {
+			a, b := half(l.x, j, 0, mid-5), half(l.x, j, mid, o.W)
+			one[j], two[j] = nan, nan
+			if fin(a.b) && fin(b.b) && a.n >= minWeeks && b.n >= minWeeks {
+				one[j], two[j] = same(a.b, 9), same(b.b, 9)
+				n++
+			}
+		}
+		if n > 50 && mid > minWeeks {
+			luck = append(luck, alike(one, two))
+		}
+	}
+	agree := func(alone bool) float64 {
+		sc, _ := o.scores(alone)
+		var ic []float64
+		for i := range sc {
+			a, b := make([]float64, o.N), make([]float64, o.N)
+			for j := range a {
+				a[j], b[j] = nan, nan
+				if o.ok[i][j] && fin(sc[i][j]) && fin(o.y20[i][j]) {
+					a[j], b[j] = sc[i][j], float64(float32(o.y20[i][j]))
+				}
+			}
+			if v := alike(a, b); fin(v) {
+				ic = append(ic, v)
+			}
+		}
+		return avgOf(ic)
+	}
+	say := func(k string, v float64, nd int) {
+		rep.add("study: a rule for every stock", k, near4(obj(page, k), v, nd), obj(page, k), v)
+	}
+	say("past", avgOf(past)*100, 1)
+	say("next", avgOf(next)*100, 1)
+	say("plus", avgOf(plus)*100, 0)
+	say("luck", avgOf(luck), 2)
+	say("rules", float64(len(all)), 0)
+	say("from", float64(from), 0)
+	say("to", float64(to), 0)
+	say("ic_own", agree(true), 3)
+	say("ic_peers", agree(false), 3)
+}
+
+// alike: correlation of the ranks of two lists, where both have a figure
+func alike(a, b []float64) float64 {
+	use := func(j int) bool { return fin(a[j]) && fin(b[j]) }
+	ra, rb := make([]float64, len(a)), make([]float64, len(a))
+	idx := rankDay(a, use, ra, nil)
+	rankDay(b, use, rb, nil)
+	var x, y []float64
+	for _, j := range idx {
+		x, y = append(x, ra[j]), append(y, rb[j])
+	}
+	mx, sx := mean(x)
+	my, sy := mean(y)
+	s := 0.0
+	for i := range x {
+		s += (x[i] - mx) * (y[i] - my)
+	}
+	return s / math.Sqrt(sx*sy)
+}
+
 func (m *Market) optimise(rep *Report, dist string) {
 	var page interface{}
 	if !readJSON(filepath.Join(dist, "own.js"), &page) {
@@ -465,7 +706,9 @@ func (m *Market) optimise(rep *Report, dist string) {
 		if m.Name == "tw" && k == "margin_chg_5" || m.Name == "cn" && k == "x_cost" { // not among the variables of this market
 			continue
 		}
-		if a, ok := m.F[k]; ok {
+		if a, ok := m.F[k+"_ranked"]; ok { // with the zero of a stock that is not on the list
+			add(k, weekly(a))
+		} else if a, ok := m.F[k]; ok {
 			add(k, weekly(a))
 		} else if a, ok := m.V[k]; ok {
 			add(k, weekly(a))
@@ -475,40 +718,10 @@ func (m *Market) optimise(rep *Report, dist string) {
 	for _, k := range strings.Fields("t_ret5 t_ret60 t_ret120 t_ret250 t_ret250x20 t_bias22 t_bias50 t_bias120 t_bias240 t_align t_rsi t_high t_low t_vol") {
 		add(k, tec[k])
 	}
-	// every year from the slopes that were known on its first row
-	sc := o.grid()
-	var last []fitted
-	for y := firstY; y <= o.year[o.W-1]; y++ {
-		row := -1
-		for i := range o.w {
-			if o.year[i] == y {
-				row = i
-				break
-			}
-		}
-		if row < 0 || o.known(row, ahead) < minWeeks {
-			continue
-		}
-		r := o.fit(row, alone)
-		if r == nil {
-			continue
-		}
-		last = r
-		for j := 0; j < N; j++ {
-			top := strongest(r, j, func(f *fitted) float64 { return f.rank[j] })[:min(best8, len(r))]
-			for i := row; i < o.W && o.year[i] == y; i++ {
-				s, n := 0.0, 0
-				for _, q := range top {
-					if v := r[q].s.x[i][j]; fin(v) {
-						s += (v - .5) * r[q].use[j]
-						n++
-					}
-				}
-				if n >= best8/2 {
-					sc[i][j] = float64(float32(s / float64(n)))
-				}
-			}
-		}
+	sc, last := o.scores(alone)
+	_ = T
+	if m.Study != nil {
+		o.lesson(rep, m.Study)
 	}
 	if last == nil {
 		rep.add("own: page without results", "", false, nil, nil)

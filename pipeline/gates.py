@@ -86,7 +86,7 @@ CALM = Inp("vol_60", -1, "近 60 日年化波動", "%", 0, "波動愈小，籌�
 GATES = {
     "tw": {
         "big": Gate("籌碼在集中", "股票有沒有從小股東手上流向大戶", (
-            Inp("small_chg_13w", -1, "10 張以下持股比例一季變化", "百分點", 2, "小股東手上的比例下降，表示股票集中到比較大的持有人手上。單獨檢驗時，這是台股最有效的籌碼數據"),
+            Inp("small_chg_13w", -1, "10 張以下持股比例一季變化", "百分點", 2, "小股東手上的比例下降，表示股票集中到比較大的持有人手上"),
             Inp("mid_chg_13w", 1, "100–400 張持股比例一季變化", "百分點", 2, "這個級距多半是國內大戶，法人買賣超看不到他們")),
             gap="最近一季股本變動超過 3%（增資、減資或分割），或集保資料不到一季，持股級距不能前後比較，所以沒有分數，也不會買進。"),
         "short": Gate("空方沒盯上", "借券賣出和融券放空的壓力大不大", (
@@ -103,7 +103,7 @@ GATES = {
         "holders": Gate("股東人數減少", "持有這檔股票的人是不是變少了", (
             Inp("holders_chg_13w", -1, "股東人數一季變化", "%", 1, "同樣的股數由比較少的人持有，表示股票在集中"),), need=False),
         "dealer": Gate("自營商在買", "券商自己的資金是不是在買進", (
-            Inp("dealer_net_20", 1, "自營商 20 日買賣超占股本", "%", 3, "只算自行買賣，不含為了避險的部位。外資和投信的買賣超沒有這個效果", scale=0.01),), need=False),
+            Inp("dealer_net_20", 1, "自營商 20 日買賣超占股本", "%", 3, "只算自行買賣，不含為了避險的部位", scale=0.01),), need=False),
     },
     "us": {
         "big": Gate("大錢在買", "大型投資人上一季是不是在加碼", (
@@ -115,13 +115,13 @@ GATES = {
     },
     "cn": {
         "big": Gate("籌碼在集中", "股東人數是不是在減少", (
-            Inp("holders_chg_q", -1, "股東戶數季變化", "%", 1, "股東戶數減少，表示股票從散戶集中到少數人手上"),),
+            Inp("holders_chg_q", -1, "股東戶數和上次公布比的變化", "%", 1, "公司隔 10 天到一季公布一次。股東戶數減少，表示股票從散戶集中到少數人手上"),),
             gap="半年內沒有公布過股東戶數，所以沒有分數，也不會買進。"),
         "price": Gate("股價有確認", "股價是不是站在高檔", (HIGH,)),
         "calm": Gate("走勢平穩", "是不是已經追高或波動太大", (
-            CALM, Inp("ret_20", -1, "近 20 日漲跌", "%", 1, "短線沒有急漲，追高在陸股歷來吃虧"))),
+            CALM, Inp("ret_20", -1, "近 20 日漲跌", "%", 1, "短線沒有急漲"))),
         "margin": Gate("融資沒有大增", "借錢買進的人是不是突然變多", (
-            Inp("margin_chg_20", -1, "融資餘額 20 日變化", "%", 1, "融資增加最多的三分之一不買。借錢買進的人一擁而上之後，股價後來通常比較弱"),), weight=0, floor=0.33, free=True),
+            Inp("margin_chg_20", -1, "融資餘額 20 日變化", "%", 1, "融資增加最多的三分之一不買"),), weight=0, floor=0.33, free=True),
     },
 }
 
@@ -130,9 +130,42 @@ VERSIONS = {        # the first one is what the page opens with
     "us": {"core": ("籌碼＋趨勢", ("big", "price"))},
     "cn": {"core": ("籌碼＋趨勢", ("big", "price", "calm", "margin"))},
 }
-VERSION_NOTES = {"tw": {"rev": "不管股價波動大小。報酬較高，落後指數時也落後較多", "calm": "走勢愈平穩，總分愈高。報酬較低，但比較不會大幅落後指數，搭配 20 檔落後更少"}}
+VERSION_NOTES = {"tw": {"rev": "不管股價波動大小", "calm": "走勢愈平穩，總分愈高"}}
 PAIRS = {"tw": {"both": ("積極＋穩健", ("rev", "calm"))}}      # half of the money each, brought back to half every January
-PAIR_NOTES = {"tw": {"both": "兩份名單各放一半的錢，最多持有兩倍的檔數。報酬在兩者之間，落後指數時比積極少"}}
+PAIR_NOTES = {"tw": {"both": "兩份名單各放一半的錢，最多持有兩倍的檔數"}}
+
+
+# Sentences that claim something about results are only shown while the results say so.
+def claims(market: str, study: dict | None) -> dict:
+    """{fact: sentence} for facts whose weekly test (study.json) bears it out."""
+    f = {x["k"]: x for x in (study or {}).get("facts") or []}
+    worth = lambda k: k in f and f[k]["x"] > 0 and (f[k]["t"] or 0) > 2
+    chips = [x["x"] for k, x in f.items() if k[:2] != "x_" and k[:4] != "rev_" and k != "vol_60"]
+    out = {}
+    if market == "tw" and worth("small_chg_13w") and f["small_chg_13w"]["x"] >= max(chips):
+        out["small_chg_13w"] = "單獨檢驗時，這是台股最有效的籌碼數據"
+    if market == "cn" and worth("ret_20"):
+        out["ret_20"] = "過去在陸股追高，後來通常比較差"
+    if market == "cn" and worth("margin_chg_20"):
+        out["margin_chg_20"] = "借錢買進的人一擁而上之後，股價後來通常比較弱"
+    return out
+
+
+def compared(market: str, versions: dict) -> dict:
+    """{version: sentence} on how the versions of a market differ, where it holds for both sizes and both frequencies."""
+    if market != "tw" or not {"rev", "calm", "both"} <= set(versions):
+        return {}
+    p = {k: v["perf"] for k, v in versions.items()}
+    every = lambda a, b, q: all(p[a][k]["full"][q] > p[b][k]["full"][q] for k in p[a])
+    more, deep, mid = every("rev", "calm", "ann"), every("calm", "rev", "rdd"), every("rev", "both", "ann") and every("both", "calm", "ann")
+    out = {}
+    if more:
+        out["rev"] = "報酬較高" + ("，落後指數時也落後較多" if deep else "")
+        out["calm"] = "報酬較低" + ("，但比較不會大幅落後指數" if deep else "") + ("，搭配 20 檔落後更少" if all(p["calm"][f + "20"]["full"]["rdd"] > p["calm"][f + "10"]["full"]["rdd"] for f in "MQ") else "")
+    if mid:
+        out["both"] = "報酬在兩者之間" + ("，落後指數時比積極少" if every("both", "rev", "rdd") else "")
+    return out
+
 TOP_CAP = {"us": 1000}          # only the largest companies: the free US price history lacks most delisted small caps
 NEED = {"us": "f13_w_chg"}      # stocks without this fact are not ranked
 # adjustment day of the month: right after the data that matters is out (TW revenue by the 10th, US 13F by the 15th)

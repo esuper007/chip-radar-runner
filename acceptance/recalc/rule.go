@@ -104,6 +104,7 @@ var rules = map[string]*RuleDef{
 // Market is everything that was measured, stock by stock.
 type Market struct {
 	Name   string
+	Study  interface{} // the page's weekly test of single stocks, when it is checked too
 	G      *Grid
 	Px     Mat // adjusted close
 	Close  Mat // as traded (Taiwan) or split-adjusted; for the page's "px"

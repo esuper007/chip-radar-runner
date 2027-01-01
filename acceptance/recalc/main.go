@@ -181,6 +181,12 @@ func main() {
 	if R != nil {
 		fs := comparePortfolios(rep, m, R, store, dist)
 		compareSummary(rep, m, R, fs, dist)
+		if *study {
+			var s interface{}
+			readJSON(filepath.Join(dist, "study.json"), &s)
+			m.Study = obj(s, "own_test")
+			rep.add("study: a rule for every stock", "there", m.Study != nil, nil, nil)
+		}
 		m.optimise(rep, dist)
 		if *study {
 			tick("single stocks compared")

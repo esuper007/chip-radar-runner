@@ -52,7 +52,7 @@ LABELS = {
     "f13_breadth_chg": "全部機構持有家數變化", "f13_act_share": "集中型經理人持有比例", "short_interest_pct": "空單占流通股數",
     "short_interest_dtc": "空單回補天數", "short_interest_chg": "空單半月變化", "short_vol_ratio_20": "場外放空量占成交量", "ftd_pct_20": "交割失敗占股本",
     "insider_buyers_90": "90 日內買進的內部人數", "insider_net_buy_90": "內部人 90 日淨買",
-    "holders_chg_q": "股東戶數季變化", "margin_amt_ratio": "融資餘額是日均成交額的幾倍", "short_qty_chg_20": "融券餘量 20 日變化",
+    "holders_chg_q": "股東戶數和上次公布比的變化", "margin_amt_ratio": "融資餘額是日均成交額的幾倍", "short_qty_chg_20": "融券餘量 20 日變化",
     "lhb_inst_60": "龍虎榜機構 60 日淨買", "insider_net_chg": "大股東與董監半年增減持",
 }
 

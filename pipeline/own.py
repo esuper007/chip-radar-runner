@@ -12,7 +12,7 @@ day, and a stock only gets a buy or sell when its own scores did better than cha
   advice  buy when the score and the market's gate total are both in the best 30%, sell when both are weak, and
           neither when the same advice was wrong on this stock before (`honest`)
 
-Tested on 2026-12-26 (see TESTED): choosing for each stock from its own history alone did not carry over to the next year in any
+Tested since 2019 (see `lesson`, measured again every week): choosing for each stock from its own history alone did not carry over to the next year in any
 market, and stocks did not differ in a lasting way. The market's rule stayed the better guide, which is why it has to agree.
 """
 from __future__ import annotations
@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from . import strategy as S
+from .factors import snap
 from .gates import filled
 from .common import log
 
@@ -49,20 +50,16 @@ VARS = {
     "ftd_pct_20": ("交割失敗占股本", "chip"), "insider_net_buy_90": ("內部人 90 日淨買", "chip"), "insider_buyers_90": ("90 日內買進的內部人數", "chip"), "inst_own_pct": ("機構持股比例", "chip"),
     "f13_breadth_chg": ("機構持有家數變化", "chip"), "f13_act_chg": ("集中型經理人家數變化", "chip"), "f13_top_chg": ("列入前十大的家數變化", "chip"), "f13_w_chg": ("集中型經理人配置變化", "chip"), "f13_act_share": ("集中型經理人持有比例", "chip"),
     "margin_amt_ratio": ("融資餘額是日均成交額的倍數", "chip"), "short_qty_chg_20": ("融券餘量 20 日變化", "chip"), "north_pct": ("陸股通持股", "chip"), "lhb_inst_60": ("龍虎榜機構 60 日淨買", "chip"),
-    "holders_chg_q": ("股東戶數季變化", "chip"), "insider_net_chg": ("大股東與董監半年增減持", "chip"),
+    "holders_chg_q": ("股東戶數和上次公布比的變化", "chip"), "insider_net_chg": ("大股東與董監半年增減持", "chip"),
     "rev_yoy_3m": ("近 3 個月營收年增率", "fund"), "rev_yoy": ("單月營收年增率", "fund"), "rev_accel": ("營收加速", "fund"),
     "x_cost": ("高於一年平均成本", "tech"), "ret_20": ("近 20 日漲跌", "tech"), "vol_60": ("近 60 日波動", "tech"), "turnover_20": ("20 日周轉率", "tech"),
     "t_ret5": ("近 5 日漲跌", "tech"), "t_ret60": ("近 60 日漲跌", "tech"), "t_ret120": ("近半年漲跌", "tech"), "t_ret250": ("近一年漲跌", "tech"), "t_ret250x20": ("近一年漲跌（不含最近一個月）", "tech"),
     "t_bias22": ("月線乖離", "tech"), "t_bias50": ("50 日線乖離", "tech"), "t_bias120": ("半年線乖離", "tech"), "t_bias240": ("年線乖離", "tech"), "t_align": ("均線多頭排列", "tech"),
     "t_rsi": ("RSI（14 日）", "tech"), "t_high": ("距一年高點", "tech"), "t_low": ("高於一年低點", "tech"), "t_vol": ("成交值放大", "tech"),
 }
-# Both ways of choosing were tested on 2019-2026 (rank correlation with the next 20 sessions, own history only / own + peers):
-# tw 0.018 / 0.008 (no clear difference; the top fifth is better with peers), cn 0.053 / 0.092, us 0.000 / -0.024. Every market uses its winner.
+# Whether a stock's own history is used alone or together with its peers was chosen from tests on 2019-2026; `lesson` measures both
+# again every week, so the page shows today's figures and not those of the day the choice was made.
 ALONE = ("us",)
-# what "find the best rule for every stock" would have earned: each January the best of all single-variable rules by its past
-# record, followed for that year; in the index fund while out of the stock. Points a year beyond the fund, after costs, 2019-2026.
-TESTED = {"on": "2026-12-26", "from": 2019, "to": 2026,
-          "tw": {"rules": 432, "past": 12.1, "next": -1.8, "plus": 33, "luck": 0.00}, "us": {"rules": 248, "past": 8.4, "next": 0.3, "plus": 41, "luck": 0.01}, "cn": {"rules": 200, "past": 13.9, "next": 2.0, "plus": 43, "luck": 0.03}}
 
 
 def technical(px: np.ndarray, value20: np.ndarray):
@@ -76,7 +73,7 @@ def technical(px: np.ndarray, value20: np.ndarray):
     bias = p / m50 - 1
     yield "t_bias22", p / m22 - 1
     yield "t_bias50", bias
-    yield "t_align", ((m10 > m22).astype("float32") + (m22 > m50)).where(m50.notna()) + 0.001 * bias.clip(-1, 1)
+    yield "t_align", ((m10 / m22 - 1 > 1e-9).astype("float32") + (m22 / m50 - 1 > 1e-9)).where(m50.notna()) + 0.001 * snap(bias.clip(-1, 1), 6)        # equal averages are equal
     del m10, m22, m50, bias
     for n in (120, 240):
         yield f"t_bias{n}", p / mean(n) - 1
@@ -287,8 +284,86 @@ def week_mean(v: np.ndarray, m: np.ndarray, rows: np.ndarray) -> np.ndarray:
     return np.where(n > 0, np.where(m, v[rows], 0).sum(axis=1) / np.maximum(n, 1), np.nan)
 
 
-def compute(ctx, factors: dict, value20: np.ndarray, size: np.ndarray | None, rule: np.ndarray, block: np.ndarray | None = None) -> dict | None:
-    """`rule`: percentile of the market's gate total (days x codes). Returns what the page shows."""
+def agreement(D: Data, sc: np.ndarray) -> float | None:
+    """Rank correlation between the score of a week and the next 20 sessions across stocks, averaged over the weeks."""
+    y = np.where(D.ok & np.isfinite(sc), D.y[H], np.nan)
+    a = S.pct_rank(np.where(np.isfinite(y), sc, np.nan), D.ok)
+    b = S.pct_rank(y, D.ok)
+    with np.errstate(all="ignore"):
+        a, b = a - np.nanmean(a, axis=1, keepdims=True), b - np.nanmean(b, axis=1, keepdims=True)
+        ic = np.nansum(a * b, axis=1) / np.sqrt(np.nansum(a * a, axis=1) * np.nansum(b * b, axis=1))
+    ic = ic[np.isfinite(ic)]
+    return round(float(ic.mean()), 3) if len(ic) else None
+
+
+def held(go: np.ndarray, out: np.ndarray, can: np.ndarray) -> np.ndarray:
+    """In from a week with `go` until one with `out`, weeks x codes."""
+    pos, p = np.zeros(go.shape, bool), np.zeros(go.shape[1], bool)
+    for t in range(len(go)):
+        p = (p & ~out[t]) | (go[t] & can[t])
+        pos[t] = p
+    return pos
+
+
+def lesson(ctx, factors: dict, value20: np.ndarray, size: np.ndarray | None, rule: np.ndarray) -> dict:
+    """What "find the best rule for every stock" would have earned. For every stock each variable, both directions and two levels; each
+    January the rule with the best past record is taken and followed for that year, in the index fund while out of the stock. Points a year
+    beyond the fund, after costs. Also how well the two ways of choosing agree with what came next, and whether the slopes of the first half
+    (before 2021) are found again in the second."""
+    D = Data(ctx, factors, value20, size, rule)
+    T, n = len(ctx.px), len(D.w)
+    at = np.minimum(D.w + 1, T - 1)                                                        # orders fill at the close after the weekly row
+    fund = np.cumprod(1 + np.nan_to_num(ctx.bench))
+    x = np.zeros(D.ok.shape)
+    with np.errstate(all="ignore"):
+        x[:-1] = np.clip(np.nan_to_num(ctx.ex[at[1:]] / ctx.ex[at[:-1]] - 1), -.7, 1.5) - (fund[at[1:]] / fund[at[:-1]] - 1)[:, None]
+    cb, cs = S.COSTS[ctx.market]
+    years = [int(y) for y in np.unique(D.year)]
+    rows = [np.flatnonzero(D.year == y) for y in years]
+    sums, squares = [], []
+    for lv in D.level.values():
+        for up in (1, -1):
+            z = np.asarray(lv, "float32") if up > 0 else 1 - np.asarray(lv, "float32")
+            for q in (.6, .8):
+                with np.errstate(all="ignore"):
+                    pos = held(z >= np.float32(q), z < .5, D.buy)
+                ch = np.diff(np.vstack([np.zeros((1, pos.shape[1]), bool), pos]).astype("int8"), axis=0)
+                g = np.where(pos, x, 0) - np.where(ch > 0, cb, 0) - np.where(ch < 0, cs, 0)
+                sums.append([g[r].sum(axis=0) for r in rows]), squares.append([(g[r] ** 2).sum(axis=0) for r in rows])
+    A, B = np.array(sums), np.array(squares)                                               # rules x years x codes
+    weeks_, can = np.array([len(r) for r in rows]), np.array([D.buy[r].mean(axis=0) for r in rows])
+    past, later, plus, used = [], [], [], []
+    J = np.arange(A.shape[2])
+    for i, y in enumerate(years):
+        if y < FIRST or weeks_[i] < 26:
+            continue
+        w = weeks_[:i].sum()
+        mu = A[:, :i].sum(axis=1) / w
+        ir = S.snap(mu / np.sqrt(np.maximum(B[:, :i].sum(axis=1) / w - mu ** 2, 1e-9)), 7)
+        best_, use = ir.argmax(axis=0), (can[:i].sum(axis=0) >= 2) & (can[i] > .5)
+        if not use.any():
+            continue
+        past.append(mu[best_, J][use].mean() * 50), later.append((A[best_, i, J][use] / weeks_[i] * 50).mean()), plus.append((A[best_, i, J][use] > 0).mean())
+        used.append(y)
+    mid, luck = int(np.searchsorted(D.year, 2021)), []
+    y_ = np.clip(D.y[H], -.6, .6)
+    for lv in (D.level.values() if mid > MIN_WEEKS else ()):                                 # the record has to reach back before 2021
+        a, b = slopes(lv[:mid - 5], y_[:mid - 5], D.ok[:mid - 5]), slopes(lv[mid:], y_[mid:], D.ok[mid:])
+        g = np.isfinite(a[0]) & np.isfinite(b[0]) & (a[2] >= MIN_WEEKS) & (b[2] >= MIN_WEEKS)
+        if g.sum() > 50:
+            c = np.corrcoef(pd.Series(S.snap(a[0][g], 9)).rank(), pd.Series(S.snap(b[0][g], 9)).rank())[0, 1]
+            luck.append(c)
+    ic = {}
+    for name, alone in (("ic_own", True), ("ic_peers", False)):
+        D.alone = alone
+        ic[name] = agreement(D, walk(D)[0])
+    f = lambda v: round(float(np.mean(v)) * 100, 1) if len(v) else None
+    return {"on": str(ctx.cal[-1].date()), "from": used[0] if used else None, "to": used[-1] if used else None, "rules": len(A), "past": f(past), "next": f(later),
+            "plus": round(float(np.mean(plus)) * 100) if plus else None, "luck": round(float(np.mean(luck)), 2) if luck else None, **ic}
+
+
+def compute(ctx, factors: dict, value20: np.ndarray, size: np.ndarray | None, rule: np.ndarray, block: np.ndarray | None = None, tested: dict | None = None) -> dict | None:
+    """`rule`: percentile of the market's gate total (days x codes). `tested`: what `lesson` found (weekly). Returns what the page shows."""
     D = Data(ctx, factors, value20, size, rule)
     sc, res = walk(D)
     if not res:
@@ -330,4 +405,4 @@ def compute(ctx, factors: dict, value20: np.ndarray, size: np.ndarray | None, ru
     log.info("own %s: %d stocks, %d variables, %d passed, %d buy, %d sell", ctx.market, len(rows), len(names), sum(r[0] in ("buy", "sell", "hold", "doubt") for r in rows.values()),
              sum(r[0] == "buy" for r in rows.values()), sum(r[0] == "sell" for r in rows.values()))
     return {"asof": str(ctx.cal[-1].date()), "year": y, "alone": D.alone, "vars": [[VARS[k][0], VARS[k][1]] for k in names], "own": round(float(np.mean([r["own"] for r in res])), 3),
-            "tested": {**{k: v for k, v in TESTED.items() if not isinstance(v, dict)}, **TESTED.get(ctx.market, {})}, "evidence": ev, "rows": rows}
+            "tested": tested, "evidence": ev, "rows": rows}

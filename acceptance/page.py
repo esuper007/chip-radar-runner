@@ -157,6 +157,67 @@ def market_page(pg, t: str, s: dict, ver: str, key: str, where: str) -> None:
     has(t, f"今天有 {v['n_pass']} 檔過關", "number that passes", where)
 
 
+def claims(t: str, s: dict, ver: str, where: str) -> None:
+    """Sentences that say what the results mean have to agree with the results."""
+    v, facts = s["v"], {f["k"]: f for f in s["study"].get("facts") or []}
+    f = lambda k, key, q: v[k]["perf"][key]["full"][q]
+    keys = [k for k in v[ver]["perf"]]
+    gap = [f(ver, k, "ann") - f("calm" if ver == "rev" else "rev", k, "ann") for k in keys] if {"rev", "calm"} <= set(v) and ver in ("rev", "calm") else []
+    note = v[ver].get("note") or ""
+    for said, true in (("報酬較高", gap and min(gap) > 0), ("報酬較低", gap and max(gap) < 0), ("落後指數時也落後較多", gap and all(f("rev", k, "rdd") < f("calm", k, "rdd") for k in keys)),
+                       ("不會大幅落後", gap and all(f("rev", k, "rdd") < f("calm", k, "rdd") for k in keys)), ("搭配 20 檔落後更少", all(f(ver, a + "20", "rdd") > f(ver, a + "10", "rdd") for a in "MQ")),
+                       ("報酬在兩者之間", ver == "both" and all(f("calm", k, "ann") < f("both", k, "ann") < f("rev", k, "ann") for k in keys)), ("比積極少", ver == "both" and all(f("both", k, "rdd") > f("rev", k, "rdd") for k in keys))):
+        if said in note and not true:
+            fail("a sentence about a version is not true", f"{where}: {said}")
+    worth = lambda k: k in facts and facts[k]["x"] > 0 and (facts[k]["t"] or 0) > 2
+    for said, true in (("台股最有效的籌碼數據", worth("small_chg_13w") and all(x["x"] <= facts["small_chg_13w"]["x"] for k, x in facts.items() if not re.match("x_|rev_|vol_", k))),
+                       ("追高，後來通常比較差", worth("ret_20")), ("股價後來通常比較弱", worth("margin_chg_20")), ("波動低的股票單獨看沒有比較會漲", facts.get("vol_60", {}).get("x", 1) <= 0),
+                       ):
+        if (said in t or said in json.dumps(s["gates"], ensure_ascii=False)) and not true:
+            fail("a sentence about a fact is not true", f"{where}: {said}")
+
+
+OWN = {"buy": ("買進", "偏強"), "sell": ("賣出", "轉弱"), "hold": ("續抱，不加碼",), "doubt": ("觀望",), "fail": (), "none": ()}
+
+
+def own_page(pg, errs, dist: Path, m: str, s: dict, every: bool, phone: bool) -> None:
+    """個股最佳化: the evidence and every stock's advice."""
+    d = json.loads((dist / m / "own.js").read_text())
+    name = {"tw": "台股", "us": "美股", "cn": "陸股"}[m]
+    if m != "tw":
+        pg.wait_for_selector(f"#ownSeg [data-k={m}]")
+        pg.click(f"#ownSeg [data-k={m}]")
+    pg.wait_for_function("n=>document.querySelector('#ownProofNote')?.innerText.startsWith(n)", arg=name, timeout=60000)
+    pg.evaluate("()=>{const b=document.createElement('button');b.id='accOwn';b.style.display='none';document.body.append(b)}")
+    pg.evaluate("document.querySelectorAll('details').forEach(d=>d.open=true)")
+    where = f"single stocks {m}"
+    t, x, e = look(pg, errs, where, phone), d.get("tested"), d["evidence"]
+    if x and x.get("past") is not None:
+        for k, w in (("past", f"{x['past']:+.1f}%"), ("next", f"{x['next']:+.1f}%"), ("plus", f"隔年只有 {x['plus']}% 的股票"), ("rules", f"每檔試 {x['rules']} 種規則")):
+            if w.replace("+0.0", "0.0").replace("-0.0", "0.0") not in t.replace("+0.0", "0.0").replace("-0.0", "0.0"):
+                fail(f"single stocks: {k}", f"{where}: {w}")
+        f = next(iter(s["v"].values()))["perf"]["M10"]["full"]
+        if ("沒有贏過原本的全市場規則" in t) != (x["next"] < (f["ann"] - f["ann_b"]) * 100):
+            fail("single stocks: who won", where)
+        if "ic_own" in x and ("都幾乎沒有預測力" in t) != (max(abs(x["ic_own"]), abs(x["ic_peers"])) < .03):
+            fail("single stocks: worth of the scores", where)
+    else:
+        if "還沒有結果" not in t:
+            fail("single stocks: test without results", where)
+    gap = [None if not (q := e.get(k, {}).get("60")) or None in (q.get("buy"), q.get("sell")) else q["buy"] - q["sell"] for k in ("pass", "fail")]
+    if x and None not in gap and ("以後也比較準。" in t) != (gap[0] > gap[1] + .005):
+        fail("single stocks: what passing is worth", f"{where}: {gap}")
+    codes = list(d["rows"])
+    for c in codes if every else codes[::max(1, len(codes) // 60)]:
+        pg.evaluate("([c,m])=>{const b=document.getElementById('accOwn');b.dataset.own=c;b.dataset.m=m;b.click()}", [c, m])
+        pg.wait_for_function("c=>document.querySelector('#ownBody>p')?.innerText.startsWith(c)", arg=c)
+        t, st = pg.inner_text("#ownBody"), d["rows"][c][0]
+        done["labels"] += 1
+        pill = pg.inner_text("#ownBody .pill")
+        if BROKEN.search(t) or (OWN[st] and not any(w in pill for w in OWN[st])) or (not OWN[st] and any(w in pill for w in ("買進", "賣出", "續抱"))):
+            fail("single stocks: advice", f"{where} {c}: {st} / {pill}")
+
+
 def mix_page(t: str, x: dict, k: str, where: str) -> None:
     f = x["v"][k]["full"]
     for q in ("ann", "ann_b"):
@@ -208,7 +269,12 @@ def main() -> None:
                         t = look(pg, errs, where, phone)
                         if ver:
                             market_page(pg, t, s, ver, key, where)
+                            claims(t, s, ver, where)
                         cx.close()
+                if (dist / m / "own.js").exists():
+                    cx, pg, errs = tab(b, port, w, h, phone, dark, market="own")
+                    own_page(pg, errs, dist, m, s, every, phone)
+                    cx.close()
         # --- every stock
         for m, s in sums.items():
             for ver in (list(s.get("v") or [None]) if every else list(s.get("v") or [None])[:1]):

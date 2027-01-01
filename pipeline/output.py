@@ -51,7 +51,7 @@ CHART_SCALE = {"foreign_net_60": 0.01, "trust_net_60": 0.01}           # factor 
 CHART_LABELS = {"le10_pct": ("10 張以下小股東持股比例", "%"), "m100_400_pct": ("100–400 張持股比例", "%"), "foreign_net_60": ("外資 60 日買賣超占股本", "%"), "trust_net_60": ("投信 60 日買賣超占股本", "%"), "foreign_ratio": ("外資持股比率", "%"), "sbl_dtc": ("借券賣出回補天數", "天"),
                 "short_margin_ratio": ("券資比", "%"), "rev_yoy_3m": ("近 3 個月營收年增率", "%"), "big400_pct": ("400 張以上大戶持股", "%"),
                 "f13_act_share": ("持有它的集中型投資人比例", "%"), "inst_own_pct": ("13F 機構持股", "%"), "short_interest_pct": ("空單占流通股數", "%"),
-                "holders_chg_q": ("股東戶數季變化", "%"), "margin_amt_ratio": ("融資餘額是日均成交額的幾倍", "倍"), "margin_chg_20": ("融資餘額 20 日變化", "%"), "short_qty_chg_20": ("融券餘量 20 日變化", "%"),
+                "holders_chg_q": ("股東戶數和上次公布比的變化", "%"), "margin_amt_ratio": ("融資餘額是日均成交額的幾倍", "倍"), "margin_chg_20": ("融資餘額 20 日變化", "%"), "short_qty_chg_20": ("融券餘量 20 日變化", "%"),
                 "north_pct": ("陸股通持股", "%"), "south_pct": ("南向持股", "%"), "short_sell_ratio_20": ("沽空占成交量", "%"),
                 "short_pos_value_ratio": ("淡倉是日均成交額的幾倍", "倍"), "short_pos_pct": ("大口空賣餘額", "%"), "margin_ratio_jp": ("信用倍率", "倍"),
                 "margin_buy_vol": ("融資買殘是日均量的幾倍", "倍")}
@@ -198,13 +198,14 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
                            "core": {"c": str(fs.codes[core[0]]), "n": _s(fs.meta["name"].get(fs.codes[core[0]])), "w": round(float(core[1][T]), 4), "band": round(CORE_BAND * 100)} if core else None,
                            "anchor": G.ANCHOR[mk], "cost": [round(x, 5) for x in _costs(mk)], "min_value": _min_value(mk), "top": G.TOP_CAP.get(mk), "oos_from": G.OOS_FROM,
                            "bench": _bench(mk)}
-        summary["gates"] = {k: {"name": g.name, "ask": g.ask, "need": g.need, "gap": g.gap, "weight": g.weight, "floor": round(g.floor * 100), "free": g.free, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": i.why} for i in g.inputs
+        said, differ = G.claims(mk, study), G.compared(mk, res["versions"])
+        summary["gates"] = {k: {"name": g.name, "ask": g.ask, "need": g.need, "gap": g.gap, "weight": g.weight, "floor": round(g.floor * 100), "free": g.free, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": "。".join(x for x in (i.why, said.get(i.key)) if x)} for i in g.inputs
                                                                           if i.key in res["V"]], **({"must": {"k": g.must.key, "label": g.must.label, "unit": g.must.unit, "nd": g.must.nd, "why": g.must.why}} if g.must else {})} for k, g in gates.items() if k in res["G"]}
         summary["v"] = {}
         for vk, v in res["versions"].items():
             r = v["rank"][T]
             bad = [j for j in np.argsort(np.where(np.isfinite(r), r, 9), kind="stable") if np.isfinite(r[j])][:20]
-            summary["v"][vk] = {"name": v["name"], "note": (G.VERSION_NOTES.get(mk, {}) | G.PAIR_NOTES.get(mk, {})).get(vk), "exit": round((1 - v["exit"]) * 100), **({"pair": 1} if v.get("pair") else {}), "gates": v["gates"], "n_pass": v["n_pass"], "list": {str(n): [str(fs.codes[j]) for j in js] for n, js in v["list"].items()},
+            summary["v"][vk] = {"name": v["name"], "note": "。".join(x for x in ((G.VERSION_NOTES.get(mk, {}) | G.PAIR_NOTES.get(mk, {})).get(vk), differ.get(vk)) if x) or None, "exit": round((1 - v["exit"]) * 100), **({"pair": 1} if v.get("pair") else {}), "gates": v["gates"], "n_pass": v["n_pass"], "list": {str(n): [str(fs.codes[j]) for j in js] for n, js in v["list"].items()},
                                 "left": {str(n): [[str(fs.codes[j]), why] for j, why in x.items()] for n, x in v["left"].items()},
                                 "names": {str(fs.codes[j]): _s(fs.meta["name"].get(fs.codes[j])) for js in v["list"].values() for j in js},
                                 "avoid": [str(fs.codes[j]) for j in bad], "perf": v["perf"], "book": v["book"]}

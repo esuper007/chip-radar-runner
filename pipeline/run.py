@@ -130,14 +130,29 @@ def _factor_set(a, m, st):
     return fs
 
 
-def own_variables(fs, res) -> dict | None:
-    """The page 個股最佳化: every stock against its own history (pipeline/own.py). The market's rule is its first version."""
+def own_inputs(fs, ctx, V: dict, rank) -> tuple:
+    """What the page 個股最佳化 is made of: variables, traded value, size, percentile of the market's rule (its first version)."""
     from . import own
-    ctx, raw = res["ctx"], fs.raw
     f = {k: v.values for k, v in fs.factors.items() if k in own.VARS and v.shape == ctx.px.shape}
-    if "x_cost" in res["V"]:
-        f["x_cost"] = res["V"]["x_cost"]
-    return own.compute(ctx, f, raw["value20"].values, raw["mcap"].values if "mcap" in raw else None, next(iter(res["versions"].values()))["rank"], ctx.extra.get("block"))
+    if "x_cost" in V:
+        f["x_cost"] = V["x_cost"]
+    return ctx, f, fs.raw["value20"].values, fs.raw["mcap"].values if "mcap" in fs.raw else None, rank
+
+
+def own_variables(fs, res, study: dict | None) -> dict | None:
+    """The page 個股最佳化: every stock against its own history (pipeline/own.py)."""
+    from . import own
+    ctx = res["ctx"]
+    return own.compute(*own_inputs(fs, ctx, res["V"], next(iter(res["versions"].values()))["rank"]), ctx.extra.get("block"), (study or {}).get("own_test"))
+
+
+def own_lesson(fs, bench) -> dict:
+    """Weekly: what choosing a rule for every stock would have earned."""
+    from . import gates as G, own, strategy as S
+    ctx = G.context(fs, bench)
+    V = G.facts(ctx)
+    keys = next(iter(G.VERSIONS[fs.market].values()))[1]
+    return own.lesson(*own_inputs(fs, ctx, V, S.pct_rank(G.total(ctx, G.gate_percentiles(ctx, V), keys, V), ctx.ok)))
 
 
 def cmd_build(a):
@@ -151,7 +166,9 @@ def cmd_build(a):
     freshness = {}
     for name in getattr(m, "FRESHNESS_DATASETS", ["price"]):
         df = st.load(name)
-        freshness[name] = str(pd.to_datetime(df["date"]).max().date()) if not df.empty else None
+        d = pd.to_datetime(df["date"]) if not df.empty else pd.Series(dtype="datetime64[ns]")
+        d = d[d <= fs.calendar[-1] + pd.Timedelta(days=45)]                 # typing errors in filings carry dates years ahead
+        freshness[name] = str(d.max().date()) if len(d) else None
     if a.market in gates.GATES:
         fs.closed = closed.known(st, fs.calendar[-1])
         fs.quality.append(closed.check(fs.closed, fs.calendar[-1]))
@@ -170,14 +187,14 @@ def cmd_build(a):
             lv = live.evaluate(st, res["ctx"])          # stored by `keep`, once the results are accepted: what never appears binds nobody
         except Exception:
             log.exception("live record failed")
+    p = out_dir / "study.json"
+    study = json.loads(p.read_text()) if p.exists() else None
     ow = None
     if res:
         try:
-            ow = own_variables(fs, res)
+            ow = own_variables(fs, res, study)
         except Exception:                  # the lists do not depend on it
             log.exception("own variables failed")
-    p = out_dir / "study.json"
-    study = json.loads(p.read_text()) if p.exists() else None
     log.info("build done: %s", output.write(fs, res, freshness, qrep, lv, study, fx_series(st) if a.market == "tw" else None, ow))
 
 
@@ -202,7 +219,9 @@ def cmd_study(a):
     st.pull()
     extra = prices.fund_series(["GVIP", "GURU", "MTUM"]) if a.market == "us" else None
     fs = _factor_set(a, m, st)
+    test = own_lesson(fs, prices.bench_series(st))
     r, walked = study.compute(fs, prices.bench_series(st), extra)
+    r["own_test"] = test
     output.dump(Path("dist") / a.market / "study.json", r)
     output.write_nav(Path("dist") / a.market / "walk_nav.json", fs.calendar, *walked)
     log.info("study done: %s", a.market)
