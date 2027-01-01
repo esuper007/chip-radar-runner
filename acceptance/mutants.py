@@ -20,7 +20,7 @@ PAGE = "dashboard/index.html"
 # name, file, what stands there, what the mistake makes of it, market, the check that has to notice
 MUTANTS = [
     # raw data and units
-    ("today's share count is used for the past", M + "us.py", 'shares = W(h, "shares", 400)', 'shares = W(h, "shares", 400).bfill()', "us", "recalc"),
+    ("today's share count is used for the past", M + "us.py", 'shares = W(h, "shares", 400, "float64")', 'shares = W(h, "shares", 400, "float64").bfill()', "us", "recalc"),
     ("borrowed shares counted in lots", M + "tw.py", 'f["sbl_dtc"] = sbl_bal / adv ', 'f["sbl_dtc"] = sbl_bal / 1000 / adv ', "tw", "recalc"),
     ("a split turned the wrong way round", P + "prices.py", "lr[p, col[c]] += np.log(r)", "lr[p, col[c]] -= np.log(r)", "us", "recalc"),
     ("price without dividends", M + "cn.py", 'W(price, "adj_close", 0, "float64")', 'W(price, "close", 0, "float64")', "cn", "recalc"),
@@ -31,11 +31,13 @@ MUTANTS = [
     ("a list that did not arrive counts as 'not on it'", P + "factors.py", "n = n[n >= LISTED_ROWS]", "n = n[n >= 0]; n = n.reindex(pd.MultiIndex.from_product([np.unique(group), cal]), fill_value=1)", "tw", "recalc"),
     # what was not known yet
     ("margin of the same evening (China)", M + "cn.py", 'M = lambda col: W(mg, col, 3, "float64").shift(1)', 'M = lambda col: W(mg, col, 3, "float64")', "cn", "recalc"),
-    ("fund reports known on the last day of the quarter", M + "us.py", 'held = W(q, "inst_shares", lag).shift(32)', 'held = W(q, "inst_shares", lag)', "us", "recalc"),
+    ("fund reports known on the last day of the quarter", M + "us.py", 'held = W(q, "inst_shares", lag, "float64").shift(32)', 'held = W(q, "inst_shares", lag, "float64")', "us", "recalc"),
     ("share counts before they were reported", M + "us.py", "SHARES_LAG = 10 ", "SHARES_LAG = -400 ", "us", "recalc"),
     ("shareholder counts on the day of the count", M + "cn.py", 'gd = gd.assign(count=pd.to_datetime(gd["date"]), date=gdhs_public(gd))', 'gd = gd.assign(count=pd.to_datetime(gd["date"]), date=pd.to_datetime(gd["date"]))', "cn", "recalc"),
     ("an older shareholder count replaces the newest", M + "cn.py", 'return gd[gd["count"] >= gd.groupby("code")["count"].cummax()]', 'return gd.sort_values(["date", "count"], ascending=[True, False], kind="stable")', "cn", "recalc"),
     ("bought at the close that gave the signal", P + "strategy.py", "ret = ex[1:] / ex[:-1] - 1", "ret = np.vstack([ex[2:], ex[-1:]]) / ex[1:] - 1", "tw", "recalc"),
+    ("the security that wins in the end is ranked from the start", M + "us.py", "n = holders.reindex(columns=codes).sort_index().expanding().mean().round(6)", "n = holders.reindex(columns=codes).sort_index(); n.iloc[:] = n.mean().values", "us", "recalc"),
+    ("a new ticker takes the company's past with it", M + "us.py", "f13 = f13.assign(code=filed_codes(f13, ftd, px.notna()))", 'f13 = f13.assign(code=f13["cusip"].map(cusip_codes(ftd, codes)))', "us", "recalc"),
     # backtest
     ("no tax on sales", P + "strategy.py", '"tw": (0.001425 + SLIP, 0.001425 + 0.003 + SLIP)', '"tw": (0.001425 + SLIP, 0.001425 + SLIP)', "tw", "recalc"),
     ("delisted companies are left out", P + "gates.py", 'ctx = S.make_ctx(fs, bench, S.MIN_VALUE[mk] * SOFT)', 'ctx = S.make_ctx(fs, bench, S.MIN_VALUE[mk] * SOFT); ctx.ok &= np.isfinite(ctx.px[-30:]).any(axis=0)', "tw", "recalc"),

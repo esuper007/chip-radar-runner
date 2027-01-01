@@ -76,7 +76,9 @@ def test_13f_submission_text():
 def test_13f_counts_from_the_day_we_had_it():
     import numpy as np
     import pandas as pd
-    from pipeline.markets.us import f13_factors
+    from pipeline.markets.us import f13_factors as factors
+    from pipeline.markets.us import filed_codes
+    f13_factors = lambda f, ftd, cal, codes: factors(f.assign(code=filed_codes(f, ftd, pd.DataFrame(True, index=cal, columns=codes))), cal, codes)
     cal = pd.bdate_range("2026-06-01", "2026-12-31")
     q = [pd.Timestamp("2026-03-31"), pd.Timestamp("2026-06-30"), pd.Timestamp("2026-09-30")]
     f = pd.DataFrame([dict(date=d, cusip="000000001", n_mgr=10 * (i + 1), n_act=i + 1, n_top=0, w_act=0.1 * (i + 1), n_all=100, n_act_all=10) for i, d in enumerate(q)])
@@ -91,7 +93,9 @@ def test_13f_counts_from_the_day_we_had_it():
 def test_13f_change_is_unknown_for_a_new_listing_or_rename():
     import numpy as np
     import pandas as pd
-    from pipeline.markets.us import f13_factors
+    from pipeline.markets.us import f13_factors as factors
+    from pipeline.markets.us import filed_codes
+    f13_factors = lambda f, ftd, cal, codes: factors(f.assign(code=filed_codes(f, ftd, pd.DataFrame(True, index=cal, columns=codes))), cal, codes)
     cal = pd.bdate_range("2026-06-01", "2026-12-31")
     q = [pd.Timestamp("2026-03-31"), pd.Timestamp("2026-06-30")]
     held = {"OLD": (400, 500), "NEW": (0, 300), "RENAMED": (300, 20), "SMALL": (5, 25)}
@@ -291,3 +295,14 @@ def test_margin_days_without_one_exchange_are_fetched_again(monkeypatch):
     monkeypatch.setattr(cn, "fetch_lhb", lambda *a, **k: pd.DataFrame())
     cn.daily(Store(), dt.date(2026, 12, 24))
     assert got == [dt.date(2026, 11, 12), *(dt.date(2026, 12, x) for x in (18, 21, 22, 23, 24))]      # the old hole, and the last week
+
+
+def test_a_new_ticker_does_not_take_the_past_with_it():
+    import pandas as pd
+
+    from pipeline.markets.us import filed_codes
+    cal = pd.bdate_range("2025-01-01", "2026-12-31")
+    had = pd.DataFrame({"OLD": cal < "2026-11-20", "NEW": cal >= "2026-11-09"}, index=cal)
+    ftd = pd.DataFrame({"cusip": "1", "code": ["OLD"] * 2 + ["NEW"], "date": pd.to_datetime(["2025-03-03", "2026-11-05", "2026-11-17"]), "fails": 1.0})
+    f = pd.DataFrame({"cusip": "000000001", "date": pd.to_datetime(["2025-03-31", "2026-06-30", "2026-09-30", "2026-10-31"])})
+    assert list(filed_codes(f, ftd, had)) == ["OLD", "OLD", "NEW", "NEW"]

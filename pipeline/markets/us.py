@@ -490,7 +490,34 @@ def cusip_codes(ftd: pd.DataFrame, codes: pd.Index) -> pd.Series:
     return m.assign(cusip=m["cusip"].str.upper().str.zfill(9)).sort_values("date", kind="stable").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
 
 
-def f13_factors(f13: pd.DataFrame, ftd: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> dict:
+def filed_codes(f13: pd.DataFrame, ftd: pd.DataFrame, traded: pd.DataFrame) -> pd.Series:
+    """The ticker of every row of the 13F table. A company that changes its ticker keeps its security number for a while, and our prices
+    before and after are under two tickers. Each quarter belongs to the one that had a price when the quarter became known; otherwise a
+    new ticker would take the whole past with it. `traded`: days x codes, is there a price."""
+    cal, codes = traded.index, traded.columns
+    num = f13["cusip"].astype(str)
+    out = num.map(cusip_codes(ftd, codes))
+    m = ftd.dropna(subset=["cusip", "code"])
+    m = m[m["code"].isin(codes)]
+    m = pd.DataFrame({"cusip": m["cusip"].str.upper().str.zfill(9), "code": m["code"], "date": pd.to_datetime(m["date"])})
+    many = m.groupby("cusip")["code"].nunique()
+    m = m[m["cusip"].isin(many.index[many > 1])]
+    days = {k: {c: np.sort(d["date"].values) for c, d in g.groupby("code")} for k, g in m.groupby("cusip")}
+    rows = num.isin(days)
+    for i, k, d in zip(f13.index[rows], num[rows], pd.to_datetime(f13.loc[rows, "date"])):
+        known = min(int(cal.searchsorted(d + pd.Timedelta(days=48))), len(cal) - 1)
+        live = [c for c in days[k] if traded[c].values[max(0, known - 10):known + 1].any()]
+        if not live:
+            continue
+        now = cal[known].to_datetime64()
+        before = {c: days[k][c][days[k][c] <= now] for c in live}
+        used = [c for c in live if len(before[c])]
+        # the ticker used last by then; when none had been used yet, the one that came into use first
+        out[i] = max(used, key=lambda c: (before[c][-1], c)) if used else min(live, key=lambda c: (days[k][c][0], c))
+    return out
+
+
+def f13_factors(f13: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> dict:
     """What the institutions did in the last reported quarter, usable from 48 days after the quarter end (a quarter that
     our own system received later, column `seen`: from that day).
       f13_breadth_chg  share of all managers that hold the stock, change in percentage points
@@ -499,8 +526,7 @@ def f13_factors(f13: pd.DataFrame, ftd: pd.DataFrame, cal: pd.DatetimeIndex, cod
       f13_w_chg        its average weight in the concentrated managers' portfolios, change in basis points
     A change needs two comparable quarters. A stock nobody reports, or whose holders become four times as many or as few
     in one quarter, was listed, renamed or given a new security number in between: its change is unknown, not huge."""
-    m = cusip_codes(ftd, codes)
-    g = f13.assign(code=f13["cusip"].map(m), date=pd.to_datetime(f13["date"])).dropna(subset=["code"])
+    g = f13.assign(date=pd.to_datetime(f13["date"])).dropna(subset=["code"])           # `code`: see filed_codes
     g = g[g["code"].isin(codes)]
     if g.empty:
         return {}
@@ -801,7 +827,7 @@ def main_security(cik: pd.Series, dollar_vol: pd.DataFrame, holders: pd.DataFram
             continue
         js = js.values
         v = dollar_vol.iloc[:, js].expanding().mean().values
-        had = np.isfinite(v)                                         # only what has traded so far
+        had = np.isfinite(v) & dollar_vol.iloc[:, js].notna().rolling(20, min_periods=1).max().astype(bool).values       # only what is traded now: an old ticker ends
         v = np.where(had, v, -1.0)
         if n is not None:
             a = np.where(had, n.iloc[:, js].values, -1.0)
@@ -856,8 +882,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     W = lambda df, col, lim=0, dtype="float32": wide(df, col, cal, codes, lim, dtype)
 
     px = W(price, "adj_close", 0, "float64")
-    vol = W(price, "volume")
-    close = W(price, "close")
+    vol, close = W(price, "volume", 0, "float64"), W(price, "close", 0, "float64")
     px = with_trade(px, close, vol)
     del price                                                       # the large tables go as soon as their columns are laid out
     dollar_vol = close * vol
@@ -865,7 +890,8 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     # 13F: shares held by all reporting managers and their number, by ticker (CUSIP -> ticker via the fails-to-deliver files)
     q = None
     if not f13.empty and not ftd.empty:
-        q = f13.assign(code=f13["cusip"].map(cusip_codes(ftd, codes))).dropna(subset=["code"])
+        f13 = f13.assign(code=filed_codes(f13, ftd, px.notna()))
+        q = f13.dropna(subset=["code"])
         q = q.groupby(["date", "code"]).agg(inst_shares=("inst_shares", "sum"), n_mgr=("n_mgr", "sum")).reset_index()
     seen = None
     if q is not None:                                               # a quarter is known 32 sessions after its end, as for `held` below
@@ -931,7 +957,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         held = W(q, "inst_shares", lag, "float64").shift(32)
         f["inst_own_pct"] = (held / sh * 100).astype("float32")
     if not f13.empty and not ftd.empty and "w_act" in f13:
-        f.update(f13_factors(f13, ftd, cal, codes))
+        f.update(f13_factors(f13, cal, codes))
     del f13, ftd, ftd_pub, si, q
     f.update(price_context(px, vol, shares))
 

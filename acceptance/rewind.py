@@ -43,7 +43,7 @@ def cut(store: Path, m: str, day: pd.Timestamp, d: Path) -> int:
             k = y["code"].map(part).fillna(1.0)
             y = y.assign(close=y["close"] * k, adj_close=y["adj_close"] * k, volume=y["volume"] / k)
         if name == "ftd" and len(y) < len(x):                       # which ticker a security number belongs to is a name, not a figure
-            new = x[~(when <= day)].drop_duplicates(["cusip", "code"])
+            new = x[~(when <= day)].sort_values("date", kind="stable").drop_duplicates(["cusip", "code"], keep="last")
             y = pd.concat([y, new.assign(date=day, fails=0.0).astype({c: x[c].dtype for c in ("date", "fails")})], ignore_index=True)
         gone += len(x) - len(y)
         if len(y):

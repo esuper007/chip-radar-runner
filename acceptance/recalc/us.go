@@ -241,7 +241,8 @@ func united(dir string, asof int32) *Market {
 		d int32
 		c int32
 	}
-	tick := map[int32]seen{} // security number -> the last of our tickers it was traded under
+	uses := map[int32]map[int32][]int32{} // security number -> ticker -> days on which it was used
+	tick := map[int32]seen{}              // security number -> the last of our tickers it was traded under
 	for i, c := range ftd.Code() {
 		if _, ok := g.Col[c]; !ok || ftd.Date[i] < 0 {
 			continue
@@ -253,6 +254,48 @@ func united(dir string, asof int32) *Market {
 		if x, ok := tick[k]; !ok || ftd.Date[i] >= x.d {
 			tick[k] = seen{ftd.Date[i], c}
 		}
+		if uses[k] == nil {
+			uses[k] = map[int32][]int32{}
+		}
+		uses[k][c] = append(uses[k][c], ftd.Date[i])
+	}
+	// a changed ticker: the quarter belongs to the one that had a price when the quarter became known
+	tickerOf := func(number, quarter int32) (int32, bool) {
+		last, ok := tick[number]
+		if !ok || len(uses[number]) < 2 {
+			return last.c, ok
+		}
+		s := min(g.From(quarter+48), T-1)
+		now := g.Cal[s]
+		best, rank, when := int32(-1), 0, int32(0)
+		for c, ds := range uses[number] {
+			p, alive := m.Px[g.Col[c]], false
+			for t := max(0, s-10); t <= s; t++ {
+				alive = alive || fin(p[t])
+			}
+			if !alive {
+				continue
+			}
+			was, first := int32(-1), int32(1<<30)
+			for _, d := range ds {
+				first = min(first, d)
+				if d <= now {
+					was = max(was, d)
+				}
+			}
+			r, w := 1, -first // not used yet: the earliest
+			if was >= 0 {
+				r, w = 2, was
+			}
+			name := words.name[c]
+			if best < 0 || r > rank || r == rank && (w > when || w == when && (r == 2) == (name > words.name[best])) {
+				best, rank, when = c, r, w
+			}
+		}
+		if best < 0 {
+			return last.c, true
+		}
+		return best, true
 	}
 	ftd.Str["cusip"] = nil
 	f := since(Load(dir, "f13", "cusip", "inst_shares", "n_mgr", "n_act", "n_top", "w_act", "n_all", "n_act_all"), from)
@@ -269,11 +312,11 @@ func united(dir string, asof int32) *Market {
 		if x := sn.Day["seen"]; x != nil && x[i] >= 0 {
 			late[d] = max(late[d], x[i])
 		}
-		s, ok := tick[cuRaw(f.Str["cusip"][i])]
+		c, ok := tickerOf(f.Str["cusip"][i], d)
 		if !ok {
 			continue
 		}
-		j := g.Col[s.c]
+		j := g.Col[c]
 		if quarters[d] == nil {
 			quarters[d] = map[int]*qrow{}
 		}
@@ -366,13 +409,14 @@ func united(dir string, asof int32) *Market {
 					}
 				}
 			}
-			s, k := 0.0, 0.0
+			s, k, seenLast := 0.0, 0.0, -100
 			for t := 0; t < T; t++ {
 				if v := close[j][t] * vol[j][t]; fin(v) {
 					s += v
 					k++
+					seenLast = t
 				}
-				if k == 0 { // not traded yet
+				if t-seenLast > 19 { // not traded yet, or no longer
 					continue
 				}
 				x := s / k
@@ -680,8 +724,6 @@ func united(dir string, asof int32) *Market {
 	m.Ind = sectors(dir, codes, cik)
 	return m
 }
-
-func cuRaw(w int32) int32 { return w }
 
 func sectors(dir string, codes []int32, cik map[int32]int) []int {
 	t := Load(dir, "sic", "cik", "sic")

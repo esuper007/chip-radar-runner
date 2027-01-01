@@ -202,11 +202,14 @@ def america(root: Path, seed: int = 2, n: int = 130) -> None:
     AZ = [chr(65 + i) for i in range(26)]
     codes = sorted({"".join(rng.choice(AZ, int(rng.integers(2, 5)))) for _ in range(n)} | {"QQ-B", "QQ", "ETFX", "NOTE"})
     n = len(codes)
-    P, V = prices(root, "us", rng, cal, codes, lo=8, hi=300, value=2e7, flat=(3, 4, 5), cut={6: (T - 300, T), 7: (T - 120, T), 8: (0, T - 200), 9: (0, T - 30), **{60 + i: (0, T - 90 - 12 * i) for i in range(24)}})      # many are bought by others while somebody holds them
+    P, V = prices(root, "us", rng, cal, codes, lo=8, hi=300, value=2e7, flat=(3, 4, 5), cut={6: (T - 300, T), 7: (T - 120, T), 8: (0, T - 200), 9: (0, T - 30), **{60 + i: (0, T - 90 - 12 * i) for i in range(24)}, **{100 + i: (0, T - 60 - 20 * i) for i in range(0, 20, 2)}, **{101 + i: (T - 68 - 20 * i, T) for i in range(0, 20, 2)}})      # many are bought by others while somebody holds them
     put = lambda name, df: save(root, "us", name, df)
     cik = {c: 1000 + i for i, c in enumerate(codes)}
     cik["QQ-B"] = cik["QQ"]
     cik["NOTE"] = 312070
+    new = {codes[101 + i]: (codes[100 + i], cal[T - 62 - 20 * i]) for i in range(0, 20, 2)}                     # ten companies change their ticker: same company, same security number
+    for c, (o, _) in new.items():
+        cik[c] = cik[o]
     put("universe", pd.DataFrame({"code": codes, "cik": [cik[c] for c in codes], "name": [c + " Inc" for c in codes], "mkt": "NYSE", "date": cal[-1]}))
     put("funds", pd.DataFrame({"code": ["ETFX"], "reason": "ETF", "date": cal[-5]}))
     put("sic", pd.DataFrame({"cik": list(dict.fromkeys(cik.values())), "date": cal[-9]}).assign(sic=lambda d: rng.choice([3674, 2834, 7372, 6021, 1311, 4911, 5411, 9999], len(d))))
@@ -222,18 +225,20 @@ def america(root: Path, seed: int = 2, n: int = 130) -> None:
     put("shares_hist", pd.DataFrame(hist))                         # three companies never reported, two stopped three years ago, forty only report since the end of 2024, ten of them once a year
     put("shares", pd.DataFrame([{"cik": cik[c], "shares": base[c], "end": "2026-07-28", "date": cal[-1]} for j, c in enumerate(codes) if j not in (14, 15, 16, 17, 18) and c != "QQ-B"]))
     cusip = {c: f"{i:08d}{i % 10}" for i, c in enumerate(codes)}
+    cusip.update({c: cusip[o] for c, (o, _) in new.items()})
     rows = []
     act = pd.Series(rng.integers(5, 300, n), index=codes).astype(float)
     for i, q in enumerate(qs):
         act = (act * np.exp(rng.normal(0, .12, n))).round().clip(1)
+        act["QQ"], act["QQ-B"] = (90. + i, 110. + i) if i < 12 else (230. + i, 120. + i)       # the class that institutions prefer changes
         for c in codes:
-            if not (c == codes[19] and i % 5 == 0):
+            if c not in new and not (c == codes[19] and i % 5 == 0):
                 rows.append({"cusip": cusip[c], "inst_shares": int(base[c] * rng.uniform(.3, .8) / later[c].asof(max(q, cal[0]))), "n_mgr": int(act[c] * 3), "n_act": act[c], "n_top": round(act[c] * .3), "w_act": act[c] * rng.uniform(.005, .03), "n_all": 5000 + 40 * i, "n_act_all": 2000 + 10 * i, "date": q, "seen": q + pd.Timedelta(days=75) if i == len(qs) - 3 else pd.NaT})
     f13 = pd.DataFrame(rows)
     f13["seen"] = pd.to_datetime(f13["seen"])
     put("f13", f13)
     days = pd.bdate_range("2022-11-15", END)[::3]
-    put("ftd", pd.DataFrame([{"date": d, "code": c if c != "QQ-B" else "QQB", "cusip": cusip[c], "fails": float(rng.integers(0, 50000))} for d in days for c in codes]))
+    put("ftd", pd.DataFrame([{"date": d, "code": c if c != "QQ-B" else "QQB", "cusip": cusip[c], "fails": float(rng.integers(0, 50000))} for d in days for c in codes if not (c in new and d < new[c][1]) and not any(c == o and d >= t for o, t in new.values())]))
     sv = (V * .4).round()
     s = long(sv, short_vol=(sv * rng.uniform(.3, .6, (T, n))).round(), short_exempt=sv * 0, total_vol=sv)
     put("shortvol", s.assign(code=s["code"].replace("QQ-B", "QQ/B")))

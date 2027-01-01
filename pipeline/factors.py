@@ -176,10 +176,10 @@ def trading_context(px: pd.DataFrame, vol: pd.DataFrame, close: pd.DataFrame | N
     cost250  volume-weighted average price of the last year = what the average buyer of that year paid
     high250  one-year high of the adjusted close; ma60  its 60-day average"""
     v = vol.fillna(0)
-    amt = rsum((close if close is not None else px) * vol, 20, 0.5) / 20
+    amt = rsum((close if close is not None else px).astype("float64") * vol, 20, 0.5, "float64") / 20
     pv = (px * vol).fillna(0).rolling(250, min_periods=120).sum()
     vv = v.rolling(250, min_periods=120).sum()
     p = px.ffill(limit=5)
-    return {"value20": amt.astype("float32"), "cost250": (pv / vv.where(vv > 0)).astype("float64"),
+    return {"value20": amt, "cost250": (pv / vv.where(vv > 0)).astype("float64"),
             "high250": p.rolling(250, min_periods=120).max().astype("float64"),
             "ma60": p.rolling(60, min_periods=48).mean().astype("float64")}
