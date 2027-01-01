@@ -526,6 +526,7 @@ def f13_factors(f13: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> di
       f13_w_chg        its average weight in the concentrated managers' portfolios, change in basis points
     A change needs two comparable quarters. A stock nobody reports, or whose holders become four times as many or as few
     in one quarter, was listed, renamed or given a new security number in between: its change is unknown, not huge."""
+    from ..factors import snap
     g = f13.assign(date=pd.to_datetime(f13["date"])).dropna(subset=["code"])           # `code`: see filed_codes
     g = g[g["code"].isin(codes)]
     if g.empty:
@@ -539,7 +540,7 @@ def f13_factors(f13: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> di
          "f13_top_chg": (top - top.shift(1)) * 100, "f13_w_chg": (w - w.shift(1)) * 1e4, "f13_act_share": act * 100}
     hi, lo = np.maximum(br, br.shift(1)), np.minimum(br, br.shift(1))
     known = (hi > 0) & ((hi < 30) | (lo * 4 >= hi))
-    x = {k: v.where(br > 0 if k == "f13_act_share" else known) for k, v in x.items()}
+    x = {k: snap(v, 7).where(br > 0 if k == "f13_act_share" else known) for k, v in x.items()}          # equal changes have to tie
     use = pd.DatetimeIndex(qs) + pd.Timedelta(days=F13_DAYS)
     if "seen" in f13:
         late = pd.to_datetime(f13.groupby(pd.to_datetime(f13["date"]))["seen"].max()).reindex(qs)
