@@ -403,16 +403,41 @@ def covered_day(df: pd.DataFrame, cut: dt.date, share: float = 0.95) -> dt.date:
     return cut
 
 
+QUIET = 0.7              # no volume for this share of the stocks: something is wrong with the whole day, not with the stocks
+
+
 def real_sessions(df: pd.DataFrame, share: float = 0.5) -> pd.DataFrame:
     """Drop the days on which only a few stocks have a price: a holiday with a stray quote is not a session, and on a
-    day the source lost almost everything a list would be built from the few stocks left."""
+    day the source lost almost everything a list would be built from the few stocks left.
+
+    On some days the source has a price but no volume for the whole market. When the prices are those of the day before, the exchange
+    was closed (a typhoon, a holiday): not a session. When they moved, people traded and the source only lacks the volume (half days
+    in Hong Kong): the volume is not known, which is not the same as zero."""
     d = pd.to_datetime(df["date"])
     n = d.value_counts().sort_index()
     usual = n.rolling(41, center=True, min_periods=5).median()
     thin = n.index[(n < share * usual).values]
     if len(thin):
         log.warning("%d days with prices for only a few stocks are ignored", len(thin))
-        df = df[~d.isin(thin)]
+        df, d = df[~d.isin(thin)], d[~d.isin(thin)]
+    if "volume" not in df.columns or df.empty:
+        return df
+    none = df["volume"].fillna(0) == 0
+    quiet = none.groupby(d).mean()
+    days = quiet.index
+    closed, unknown = [], []
+    for i in np.flatnonzero(quiet.values > QUIET):
+        if i == 0:
+            continue
+        a, b = (df.loc[d == days[k], ["code", "close"]].drop_duplicates("code").set_index("code")["close"] for k in (i - 1, i))
+        r = (b / a - 1).abs().dropna()
+        (unknown if (r > 1e-4).mean() >= 0.1 else closed).append(days[i])
+    if unknown:
+        df = df.assign(volume=df["volume"].where(~(d.isin(unknown) & none)))
+    if closed:
+        df = df[~d.isin(closed)]
+    if closed or unknown:
+        log.warning("days without any volume: %d were holidays and are ignored, on %d the volume is not known", len(closed), len(unknown))
     return df
 
 

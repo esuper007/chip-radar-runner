@@ -259,7 +259,7 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, trading_context, wide, with_trade
+    from ..factors import FactorSet, chg, day_mean, pct_chg, price_context, rsum, since_start, trading_context, wide, with_trade
 
     s = pd.Timestamp(since)
     price, sp, mg, inv = (store.load(x, s) for x in ("price", "short_pos", "mtall", "invtype"))
@@ -279,11 +279,11 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         b, sl = W(mg, "margin_buy_bal", 3, "float64"), W(mg, "margin_sell_bal", 3, "float64")
         f["margin_buy_pct"] = W(mg, "margin_buy_pct", 3)          # 買殘佔上市股數%
         f["margin_ratio_jp"] = b / sl.where(sl > 0)                      # 信用倍率
-        f["margin_buy_vol"] = b / (rsum(vol, 20) / 20).where(lambda x: x > 0)   # 買残 / 平均出来高 (日数)
+        f["margin_buy_vol"] = b / day_mean(vol, 20).where(lambda x: x > 0)   # 買残 / 平均出来高 (日数)
         f["margin_buy_chg_20"] = pct_chg(b, 20)
         f["margin_sell_chg_20"] = pct_chg(sl, 20)
     f.update(price_context(px, vol, None))
-    liquid = (rsum(W(price, "close") * vol, 20) / 20 >= 100_000_000) & px.notna()
+    liquid = (day_mean(W(price, "close") * vol, 20) >= 100_000_000) & px.notna()
     meta = u.reindex(codes)[["name", "industry", "mkt"]] if not u.empty else pd.DataFrame(index=codes)
     ms = {}
     if not inv.empty:

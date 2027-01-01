@@ -66,8 +66,10 @@ def sample(store: Path, market: str, n: int = 30) -> tuple[pd.Series, str]:
     f = sorted((store / market).glob("price_2*.parquet"))[-1]
     p = pd.read_parquet(f)
     day = p["date"].max()
-    d = p[(p["date"] == day) & (p["volume"] > 0)]
-    d = d[(d["close"] * d["volume"]).rank(pct=True) > .6]
+    # the biggest by value of the last month: on a half day the source has no volume for the day itself
+    w = p[p["date"] > day - pd.Timedelta(days=30)]
+    big = (w["close"] * w["volume"]).groupby(w["code"]).sum()
+    d = p[(p["date"] == day) & p["code"].isin(big.index[big.rank(pct=True) > .6])]
     codes = random.Random(str(day) + market).sample(sorted(d["code"]), min(n, len(d)))
     return d.set_index("code")["close"].loc[codes], str(day.date())
 

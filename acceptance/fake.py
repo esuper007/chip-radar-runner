@@ -1,7 +1,7 @@
 """Invented markets with every awkward case in them: python acceptance/fake.py <folder> [market ...]
 
 No real figure is in here. The stores have the layout of the real ones, so the real program can build a page from them, and the
-second program (recalc/) can check it. Cases: a halt with a reduction of capital, a day no source has, a stock that came from the
+second program (recalc/) can check it. Cases: a halt with a reduction of capital, a day no source has, days on which the exchange was closed or the source has no volumes, a stock that came from the
 emerging board, a fresh listing, delistings, splits both ways, skipped and zero sales, a company without margin trading, a table
 that did not come out, counts that became public on the same day, many equal figures, prices at the daily limit, thin and cheap stocks.
 """
@@ -46,7 +46,7 @@ def walk(rng, cal, n, start, vol=.018, drift=.0004):
 def taiwan(root: Path, seed: int = 1, n: int = 110) -> None:
     rng = np.random.default_rng(seed)
     cal = pd.bdate_range(START, END)
-    cal = cal[rng.random(len(cal)) > .02]
+    every, cal = cal, cal[rng.random(len(cal)) > .02]
     codes = ["2330"] + [str(c) for c in sorted(rng.choice(np.arange(1101, 9959), n - 1, replace=False)) if c != 2330]
     n, T = len(codes), len(cal)
     F = lambda a: pd.DataFrame(a, index=cal, columns=codes)
@@ -112,7 +112,9 @@ def taiwan(root: Path, seed: int = 1, n: int = 110) -> None:
     put = lambda name, df: save(root, "tw", name, df)
     withm = lambda df: df.assign(mkt=df["code"].map(mk))
     put("quote", withm(long(C, close=C, volume=V, value=C * V)).assign(name=lambda d: "股" + d["code"]))
-    put("price", long(C, close=F(np.where(yhave, ycl, np.nan)), adj_close=F(np.where(yhave, yad, np.nan)), volume=F(np.where(yhave, np.where(halt, 0, vol), np.nan))))
+    y = long(C, close=F(np.where(yhave, ycl, np.nan)), adj_close=F(np.where(yhave, yad, np.nan)), volume=F(np.where(yhave, np.where(halt, 0, vol), np.nan)))
+    shut = [d for d in every if d not in cal and d > cal[280]][-4:]                                 # typhoons: the exchange is closed, the other source repeats the day before
+    put("price", pd.concat([y, *(y[y["date"] == cal[cal < d][-1]].assign(date=d, volume=0) for d in shut)], ignore_index=True).sort_values(["date", "code"], ignore_index=True))
     put("exright", pd.DataFrame(official).drop(columns=["j", "t"]))
     nr = C.copy()
     for e in tref:
@@ -173,7 +175,7 @@ def bench(root: Path, market: str, cal, rng) -> None:
     save(root, market, "bench", pd.DataFrame({"date": cal, "code": "x", "adj_close": 100 * np.exp(np.cumsum(rng.normal(.0004, .01, len(cal))))}))
 
 
-def prices(root: Path, market: str, rng, cal, codes, *, lo, hi, value, cut=(), flat=()) -> tuple:
+def prices(root: Path, market: str, rng, cal, codes, *, lo, hi, value, cut=(), flat=(), half=(), shut=()) -> tuple:
     """Adjusted and split-adjusted prices of one source, with suspended days that carry the old price and no volume."""
     n, T = len(codes), len(cal)
     F = lambda a: pd.DataFrame(a, index=cal, columns=codes)
@@ -190,7 +192,12 @@ def prices(root: Path, market: str, rng, cal, codes, *, lo, hi, value, cut=(), f
     have = np.ones((T, n), bool)
     for j, (a, b) in dict(cut).items():
         have[:a, j], have[b:, j] = False, False
-    save(root, market, "price", long(F(p), close=F(np.where(have, p, np.nan)), adj_close=F(p * adj), volume=F(v)))
+    c, a = np.where(have, p, np.nan), p * adj
+    for t in half:                                                                                  # a half day: the source has the prices but no volumes
+        v[t] = 0
+    for t in shut:                                                                                  # a holiday: it repeats the day before
+        p[t], v[t], a[t], c[t] = p[t - 1], 0, a[t - 1], c[t - 1]
+    save(root, market, "price", long(F(p), close=F(c), adj_close=F(a), volume=F(v)))
     bench(root, market, cal, rng)
     return F(np.where(have, p, np.nan)), F(v)
 
@@ -291,7 +298,7 @@ def hongkong(root: Path, seed: int = 4, n: int = 90) -> None:
     rng = np.random.default_rng(seed)
     cal = pd.bdate_range(START, END)
     T, codes = len(cal), [f"{i:05d}" for i in sorted(rng.choice(np.arange(1, 4000), n, replace=False))]
-    P, V = prices(root, "hk", rng, cal, codes, lo=2, hi=90, value=3e7, flat=(2, 3), cut={4: (T - 100, T), 5: (0, T - 60)})
+    P, V = prices(root, "hk", rng, cal, codes, lo=2, hi=90, value=3e7, flat=(2, 3), cut={4: (T - 100, T), 5: (0, T - 60)}, half=(T - 1, T - 6), shut=(T - 30, 300))
     put = lambda name, df: save(root, "hk", name, df)
     F = lambda a: pd.DataFrame(a, index=cal, columns=codes)
     s = F(np.round(rng.uniform(0, 20, n) + np.cumsum(rng.normal(0, .03, (T, n)), axis=0).clip(-5, 5) + 5, 2)).iloc[-150:, :70]
@@ -308,7 +315,7 @@ def japan(root: Path, seed: int = 5, n: int = 90) -> None:
     rng = np.random.default_rng(seed)
     cal = pd.bdate_range(START, END)
     T, codes = len(cal), [str(i) for i in sorted(rng.choice(np.arange(1301, 9990), n, replace=False))]
-    P, V = prices(root, "jp", rng, cal, codes, lo=400, hi=9000, value=4e8, flat=(2, 3), cut={4: (T - 100, T), 5: (0, T - 60)})
+    P, V = prices(root, "jp", rng, cal, codes, lo=400, hi=9000, value=4e8, flat=(2, 3), cut={4: (T - 100, T), 5: (0, T - 60)}, half=(T - 9,), shut=(T - 31, T - 32))
     put = lambda name, df: save(root, "jp", name, df)
     d = [x for x in cal[-120:]]
     k = [(x, c) for x in d for j, c in enumerate(codes[:40]) if (j + x.day) % 7]

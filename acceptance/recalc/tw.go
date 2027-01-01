@@ -39,6 +39,7 @@ func taiwan(dir string, asof int32) *Market {
 	for _, t := range []*Table{quote, yahoo, inst} {
 		before(t, asof)
 	}
+	openDays(yahoo) // this source also has bars for days on which a typhoon closed the exchange
 	days, have, known := map[int32]bool{}, map[int32]bool{}, map[int32]bool{}
 	for _, t := range []*Table{quote, yahoo, inst} {
 		for i, d := range t.Date {

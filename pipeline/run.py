@@ -122,7 +122,7 @@ def _factor_set(a, m, st):
             log.info("%s: rows after %s are left out (that day is not complete yet)", name, cut)
             st._cache[name] = df[pd.to_datetime(df["date"]) <= pd.Timestamp(cut)]
         del df
-    if a.market != "tw" and not ref.empty:
+    if not ref.empty:
         st._cache["price"] = real_sessions(st.load("price"))
     del ref
     fs = m.build_factors(st)

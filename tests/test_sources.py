@@ -306,3 +306,18 @@ def test_a_new_ticker_does_not_take_the_past_with_it():
     ftd = pd.DataFrame({"cusip": "1", "code": ["OLD"] * 2 + ["NEW"], "date": pd.to_datetime(["2025-03-03", "2026-11-05", "2026-11-17"]), "fails": 1.0})
     f = pd.DataFrame({"cusip": "000000001", "date": pd.to_datetime(["2025-03-31", "2026-06-30", "2026-09-30", "2026-10-31"])})
     assert list(filed_codes(f, ftd, had)) == ["OLD", "OLD", "NEW", "NEW"]
+
+
+def test_days_without_any_volume():
+    import numpy as np
+    import pandas as pd
+    from pipeline.prices import real_sessions
+    days = pd.bdate_range("2026-09-01", periods=30)
+    x = pd.DataFrame([{"date": d, "code": f"{j:04d}", "close": 10.0 + i + j, "volume": 100.0} for i, d in enumerate(days) for j in range(20)])
+    at = lambda i: x["date"] == days[i]
+    x.loc[at(10), "volume"] = 0                                      # prices moved: a half day, the volume is only missing
+    x.loc[at(20), ["close", "volume"]] = np.c_[x.loc[at(19), "close"].values, np.zeros(20)]      # prices of the day before: closed
+    x.loc[at(25) & (x["code"] < "0005"), "volume"] = 0              # a few stocks without a trade are just that
+    r = real_sessions(x)
+    assert set(x["date"]) - set(r["date"]) == {days[20]}
+    assert r.loc[r["date"] == days[10], "volume"].isna().all() and (r.loc[r["date"] == days[25], "volume"] == 0).sum() == 5

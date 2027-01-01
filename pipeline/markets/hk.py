@@ -283,7 +283,7 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, trading_context, wide, with_trade
+    from ..factors import FactorSet, chg, day_mean, pct_chg, price_context, rsum, trading_context, wide, with_trade
 
     s = pd.Timestamp(since)
     price, sb, ss, sp = (store.load(x, s) for x in ("price", "southbound", "shortsell", "shortpos"))
@@ -300,12 +300,13 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["south_chg_20"] = chg(f["south_pct"], 20)
     if not ss.empty:
         s1 = W(ss, "ss_shares")                 # the report only exists on the day itself; missed days count on neither side
+        s1 = s1.where(vol.notna())
         f["short_sell_ratio_20"] = rsum(s1, 20, 0.2) / rsum(vol.where(s1.notna()), 20, 0.2).where(lambda x: x > 0) * 100
     if not sp.empty:
         f["short_pos_value_ratio"] = W(sp, "sp_value", 10) / (close * vol).rolling(20, min_periods=5).mean().where(lambda x: x > 0)
         f["short_pos_chg_4w"] = pct_chg(W(sp, "sp_shares", 10, "float64"), 20)
     f.update(price_context(px, vol, None))
-    liquid = (rsum(close * vol, 20) / 20 >= 10_000_000) & px.notna()
+    liquid = (day_mean(close * vol, 20) >= 10_000_000) & px.notna()
     u = uni.sort_values("date", kind="stable").drop_duplicates("code", keep="last").set_index("code") if not uni.empty else pd.DataFrame()
     meta = u.reindex(codes)[["name", "industry", "mkt"]] if not u.empty else pd.DataFrame(index=codes)
     ms = {}

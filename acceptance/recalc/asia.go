@@ -6,6 +6,7 @@ import "sort"
 func plain(dir, name string, asof int32) (*Market, Mat, Mat) {
 	p := since(Load(dir, "price", "code", "adj_close", "close", "volume"), dayOf(2014, 1, 1))
 	before(p, asof)
+	days := openDays(p)
 	have := map[int32]bool{}
 	for i, c := range p.Code() {
 		if p.Date[i] >= 0 {
@@ -17,7 +18,7 @@ func plain(dir, name string, asof int32) (*Market, Mat, Mat) {
 		codes = append(codes, c)
 	}
 	sort.Slice(codes, func(a, b int) bool { return words.name[codes[a]] < words.name[codes[b]] })
-	g := NewGrid(sessions(p), codes)
+	g := NewGrid(days, codes)
 	m := &Market{Name: name, G: g, V: map[string]Mat{}, F: map[string]Mat{}, Core: -1}
 	px, close, vol := g.pricesOf(p)
 	m.Px, m.Close = px, close
@@ -35,12 +36,16 @@ func (m *Market) tradedValue(close, vol Mat, least float64) Mat {
 		for t := range a {
 			a[t] = close[j][t] * vol[j][t]
 		}
-		full, some := rollSum(a, 20, 12), rollSum(a, 20, 10)
-		for t := range a {
-			some[t] /= 20
-			m.Liquid[j][t] = full[t]/20 >= least && fin(m.Px[j][t])
+		amt[j] = a
+	}
+	full := rows(amt, func(a []float64) []float64 { return rollSum(a, 20, 12) })
+	m.Value = rows(amt, func(a []float64) []float64 { return rollSum(a, 20, 10) })
+	perSession(amt, full, 20)
+	perSession(amt, m.Value, 20)
+	for j := range full {
+		for t := range full[j] {
+			m.Liquid[j][t] = full[j][t] >= least && fin(m.Px[j][t])
 		}
-		amt[j], m.Value[j] = a, some
 	}
 	return amt
 }
@@ -233,6 +238,12 @@ func hongkong(dir string, asof int32) *Market {
 	m.F["south_chg_5"], m.F["south_chg_20"] = rows(s, func(a []float64) []float64 { return diffN(a, 5) }), rows(s, func(a []float64) []float64 { return diffN(a, 20) })
 	// the report of a day is never repeated: a day without it counts on neither side
 	ss := g.Wide(since(Load(dir, "shortsell", "code", "ss_shares"), from), "ss_shares", 0)
+	ss = each(ss, vol, func(x, v float64) float64 {
+		if fin(v) {
+			return x
+		}
+		return nan
+	})
 	on := each(vol, ss, func(v, x float64) float64 {
 		if fin(x) {
 			return v
@@ -289,8 +300,10 @@ func japan(dir string, asof int32) *Market {
 	m.F["short_pos_chg_20"] = rows(m.F["short_pos_pct"], func(a []float64) []float64 { return diffN(a, 20) })
 	mt := since(Load(dir, "mtall", "code", "margin_buy_bal", "margin_sell_bal", "margin_buy_pct"), from)
 	b, s := g.Wide(mt, "margin_buy_bal", 3), g.Wide(mt, "margin_sell_bal", 3)
+	sold20 := rows(vol, func(a []float64) []float64 { return rollSum(a, 20, 12) })
+	perSession(vol, sold20, 20)
 	m.F["margin_buy_pct"] = g.Wide(mt, "margin_buy_pct", 3)
-	m.F["margin_ratio_jp"], m.F["margin_buy_vol"] = each(b, s, ratio), each(b, perDay(vol, 20), ratio)
+	m.F["margin_ratio_jp"], m.F["margin_buy_vol"] = each(b, s, ratio), each(b, sold20, ratio)
 	up := func(a []float64) []float64 { return growth(a, 20) }
 	m.F["margin_buy_chg_20"], m.F["margin_sell_chg_20"] = rows(b, up), rows(s, up)
 	return m

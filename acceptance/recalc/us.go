@@ -70,6 +70,103 @@ func sessions(p *Table) map[int32]bool {
 	return out
 }
 
+// sessions, and what the source says about days on which it has no volume for the market as a whole. Prices that are all those of the
+// day before: the exchange did not open. Prices that moved: there was trading, and how much is not known.
+func openDays(p *Table) map[int32]bool {
+	days := sessions(p)
+	type bar struct {
+		code int32
+		i    int
+	}
+	rows := map[int32][]bar{}
+	for i, d := range p.Date {
+		if d >= 0 {
+			if days[d] {
+				rows[d] = append(rows[d], bar{p.Code()[i], i})
+			} else {
+				p.Date[i] = -1
+			}
+		}
+	}
+	var ds []int32
+	for d := range rows {
+		ds = append(ds, d)
+	}
+	sort.Slice(ds, func(a, b int) bool { return ds[a] < ds[b] })
+	v, c := p.Num["volume"], p.Num["close"]
+	sold := func(i int) bool { return fin(v[i]) && v[i] != 0 }
+	var shut []int32
+	for k := 1; k < len(ds); k++ {
+		still := 0
+		for _, b := range rows[ds[k]] {
+			if !sold(b.i) {
+				still++
+			}
+		}
+		if 10*still <= 7*len(rows[ds[k]]) {
+			continue
+		}
+		was := map[int32]float64{}
+		for _, b := range rows[ds[k-1]] {
+			was[b.code] = c[b.i]
+		}
+		moved, both := 0, 0
+		for _, b := range rows[ds[k]] {
+			if w, ok := was[b.code]; ok && fin(w) && fin(c[b.i]) {
+				both++
+				if math.Abs(c[b.i]/w-1) > 1e-4 {
+					moved++
+				}
+			}
+		}
+		if 10*moved < both {
+			shut = append(shut, ds[k])
+			continue
+		}
+		for _, b := range rows[ds[k]] {
+			if !sold(b.i) {
+				v[b.i] = nan
+			}
+		}
+	}
+	for _, d := range shut {
+		delete(days, d)
+		for _, b := range rows[d] {
+			p.Date[b.i] = -1
+		}
+	}
+	return days
+}
+
+// perSession: a sum over the last n sessions as an average of those of which the source has anything at all
+func perSession(all, sums Mat, n int) {
+	if len(all) == 0 {
+		return
+	}
+	T := len(all[0])
+	lost := make([]bool, T)
+	for t := range lost {
+		lost[t] = true
+		for j := range all {
+			if fin(all[j][t]) {
+				lost[t] = false
+				break
+			}
+		}
+	}
+	for t := 0; t < T; t++ {
+		k := float64(n)
+		for u := max(0, t-n+1); u <= t; u++ {
+			if lost[u] {
+				k--
+			}
+		}
+		for j := range sums {
+			sums[j][t] /= k
+		}
+	}
+}
+
 // later[t] = how many of today's shares one share of session t has become
 func splits(g *Grid, dir string) map[int][]float64 {
 	t := Load(dir, "splits", "code", "ratio")
@@ -144,6 +241,7 @@ func united(dir string, asof int32) *Market {
 	from := dayOf(2014, 1, 1)
 	p := since(Load(dir, "price", "code", "adj_close", "close", "volume"), from)
 	before(p, asof)
+	days := openDays(p)
 	uni := Load(dir, "universe", "code", "cik")
 	at, cik := map[int32]int32{}, map[int32]int{}
 	for i, c := range uni.Code() {
@@ -171,7 +269,7 @@ func united(dir string, asof int32) *Market {
 		}
 	}
 	sort.Slice(codes, func(a, b int) bool { return words.name[codes[a]] < words.name[codes[b]] })
-	g := NewGrid(sessions(p), codes)
+	g := NewGrid(days, codes)
 	N, T := len(codes), len(g.Cal)
 	m := &Market{Name: "us", G: g, V: map[string]Mat{}, F: map[string]Mat{}, Core: -1}
 	px, close, vol := g.pricesOf(p)

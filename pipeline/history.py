@@ -23,7 +23,7 @@ import numpy as np
 from .common import log
 
 # Set a new date and text whenever the way the past is worked out is changed on purpose. It is the reason the log gives.
-METHOD = ("2027-01-01.2", "全面檢查後修正：必要的關卡沒有資料就不給總分；官方名單完整公布而沒有這一檔，才算沒有放空或融資；上市滿一年從正式上市櫃日算；停牌日不成交；下市的股票等到 60 個交易日沒有成交才出清；美股股本和一家公司看哪一種股票，只用當時已知的資料；陸股股東戶數一律用最新一次；同分一律算同分")
+METHOD = ("2027-01-01.3", "全面檢查後修正：颱風停市的日子不算交易日；必要的關卡沒有資料就不給總分；官方名單完整公布而沒有這一檔，才算沒有放空或融資；上市滿一年從正式上市櫃日算；停牌日不成交；下市的股票等到 60 個交易日沒有成交才出清；美股股本和一家公司看哪一種股票，只用當時已知的資料；陸股股東戶數一律用最新一次；同分一律算同分")
 SAME = 5e-5            # published values have five decimals
 KEEP = 200
 
