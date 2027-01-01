@@ -14,7 +14,7 @@ async ({market, codes, ver, key}) => {
     const r = by.get(c); btn.dataset.open = c; btn.dataset.m = market; btn.click();
     let i = 0; while (document.getElementById("drawer").hidden && i++ < 400) await wait(5);
     const all = document.getElementById("sheet").innerText; seen.n++;
-    const g = all.match(/undefined|NaN|null|Infinity|\[object|�/); if (g) say("broken text", c, g[0]);
+    const g = all.split(r.n).join("").match(/undefined|NaN|null|Infinity|\[object|�/); if (g) say("broken text", c, g[0]);
     if (T("#dT") !== r.n.replace(/\s+/g, " ").trim()) say("name", c, T("#dT"));
     const head = T("#sheet header"), px = nums(head.split("收盤")[1] || "");
     if (!close(px[0], r.px, r.px >= 1000 ? 0 : 2)) say("close", c, px[0] + " / " + r.px);

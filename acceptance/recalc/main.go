@@ -43,6 +43,10 @@ type Nav struct {
 	V        map[string][]*float64 `json:"v"`
 	B        []*float64            `json:"b"`
 	Turnover map[string]float64    `json:"turnover"`
+	Fx       *struct {
+		D        []string `json:"d"`
+		Usd, Cny []float64
+	} `json:"fx"`
 }
 
 type Diff struct {
@@ -378,6 +382,9 @@ func comparePortfolios(rep *Report, m *Market, R *RuleDef, store, dist string) m
 	var nav Nav
 	readJSON(filepath.Join(dist, "nav.json"), &nav)
 	orders := published(store, m)
+	if m.Name == "tw" { // the three-market portfolio takes its rates from here
+		compareRates(rep, store, &nav)
+	}
 	s0 := m.G.From(parseDay(nav.D[0]))
 	T := len(m.G.Cal)
 	rep.add("nav: days", "", len(nav.D) == T-s0 && nav.D[len(nav.D)-1] == iso(m.G.Cal[T-1]), len(nav.D), T-s0)
