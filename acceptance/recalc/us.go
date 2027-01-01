@@ -407,8 +407,28 @@ func united(dir string, asof int32) *Market {
 	}
 	since(hs, 0)
 	toToday(g, later, hs, "shares", hs.Code())
+	order, same1 := make([]int32, hs.N), map[[2]int32]int{}
 	for i := range hs.Date {
+		if hs.Date[i] < 0 || hs.Str["code"][i] < 0 { // not one of the ranked securities
+			hs.Date[i] = -1
+			continue
+		}
 		hs.Date[i] += 10
+		if s := g.From(hs.Date[i]); s < T {
+			order[i] = hs.Date[i]
+			hs.Date[i] = g.Cal[s] // from the next session on; of two reports on one session the later one
+			key := [2]int32{hs.Str["code"][i], int32(s)}
+			if q, ok := same1[key]; ok {
+				if order[q] > order[i] {
+					hs.Date[i] = -1
+					continue
+				}
+				hs.Date[q] = -1
+			}
+			same1[key] = i
+		} else {
+			hs.Date[i] = -1
+		}
 	}
 	hw := g.Wide(hs, "shares", 400)
 	for j := range hw {

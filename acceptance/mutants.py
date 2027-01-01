@@ -39,7 +39,7 @@ MUTANTS = [
     # backtest
     ("no tax on sales", P + "strategy.py", '"tw": (0.001425 + SLIP, 0.001425 + 0.003 + SLIP)', '"tw": (0.001425 + SLIP, 0.001425 + SLIP)', "tw", "recalc"),
     ("delisted companies are left out", P + "gates.py", 'ctx = S.make_ctx(fs, bench, S.MIN_VALUE[mk] * SOFT)', 'ctx = S.make_ctx(fs, bench, S.MIN_VALUE[mk] * SOFT); ctx.ok &= np.isfinite(ctx.px[-30:]).any(axis=0)', "tw", "recalc"),
-    ("a delisting is known on the last day of trading", P + "gates.py", "gone = np.arange(T)[:, None] > last[None, :] + S.GONE", "gone = (np.arange(T)[:, None] > last[None, :]) & (last < T - 60)[None, :]", "tw", "recalc"),
+    ("a delisting is known on the last day of trading", P + "strategy.py", "GONE = 60 ", "GONE = 0 ", "us", "recalc"),
     ("trades on days without a trade", P + "factors.py", "return px.where((vol != 0) & (px > 0) & (close > 0))", "return px", "us", "recalc"),
     ("listed for a year counts the emerging board", M + "tw.py", 'fs_.raw["age"] = official.notna().cumsum()', 'fs_.raw["age"] = (px.notna() | fs_.raw["value20"].notna()).cumsum() + 120', "tw", "recalc"),
     ("sells below the best half instead of 40%", P + "gates.py", 'EXITS.get((ctx.market, vk), EXIT)}', 'EXITS.get((ctx.market, vk), EXIT) - .1}', "tw", "recalc"),

@@ -859,7 +859,10 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         h = pd.concat(parts, ignore_index=True).drop_duplicates(["date", "cik"], keep="last")
         h = h.assign(code=h["cik"].map(one)).dropna(subset=["code"])
         h = today_shares(h, "shares", k)
-        h["date"] = pd.to_datetime(h["date"]) + pd.Timedelta(days=SHARES_LAG)
+        h = h.sort_values("date", kind="stable")
+        at = cal.searchsorted(pd.to_datetime(h["date"]) + pd.Timedelta(days=SHARES_LAG))          # the first session on which it is known: 400 are then 400 sessions
+        h = h.assign(date=at)[at < len(cal)]
+        h["date"] = cal[h["date"]]
         shares = W(h, "shares", 400)
     sh = shares.where(shares > 0)
 

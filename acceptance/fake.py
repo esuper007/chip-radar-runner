@@ -202,7 +202,7 @@ def america(root: Path, seed: int = 2, n: int = 130) -> None:
     AZ = [chr(65 + i) for i in range(26)]
     codes = sorted({"".join(rng.choice(AZ, int(rng.integers(2, 5)))) for _ in range(n)} | {"QQ-B", "QQ", "ETFX", "NOTE"})
     n = len(codes)
-    P, V = prices(root, "us", rng, cal, codes, lo=8, hi=300, value=2e7, flat=(3, 4, 5), cut={6: (T - 300, T), 7: (T - 120, T), 8: (0, T - 200), 9: (0, T - 30)})
+    P, V = prices(root, "us", rng, cal, codes, lo=8, hi=300, value=2e7, flat=(3, 4, 5), cut={6: (T - 300, T), 7: (T - 120, T), 8: (0, T - 200), 9: (0, T - 30), **{60 + i: (0, T - 90 - 12 * i) for i in range(24)}})      # many are bought by others while somebody holds them
     put = lambda name, df: save(root, "us", name, df)
     cik = {c: 1000 + i for i, c in enumerate(codes)}
     cik["QQ-B"] = cik["QQ"]
@@ -217,8 +217,9 @@ def america(root: Path, seed: int = 2, n: int = 130) -> None:
         later.loc[later.index < r.date, r.code] *= r.ratio
     base = pd.Series(np.round(rng.lognormal(18.5, 1, n)), index=codes)
     qs = pd.date_range("2022-03-31", END, freq="QE")
-    hist = [{"date": q + pd.Timedelta(days=30), "cik": cik[c], "shares": round(base[c] * (1 + .01 * i) / later[c].asof(max(q + pd.Timedelta(days=30), cal[0])))} for i, q in enumerate(qs) for j, c in enumerate(codes) if c != "QQ-B" and j not in (14, 15, 16) and not (j in (17, 18) and i > 2) and not (20 <= j < 60 and i < 11)]
-    put("shares_hist", pd.DataFrame(hist))                         # three companies never reported, two stopped three years ago, forty only report since the end of 2024
+    hist = [{"date": q + pd.Timedelta(days=30), "cik": cik[c], "shares": round(base[c] * (1 + .01 * i) / later[c].asof(max(q + pd.Timedelta(days=30), cal[0])))} for i, q in enumerate(qs) for j, c in enumerate(codes) if c != "QQ-B" and j not in (14, 15, 16) and not (j in (17, 18) and i > 2) and not (20 <= j < 60 and i < 11) and not (20 <= j < 30 and i % 4)]
+    hist += [{"date": pd.Timestamp("2022-02-01") + pd.Timedelta(days=int(d)), "cik": 900000 + int(d), "shares": 1e6} for d in rng.integers(0, 1700, 1500)]       # companies that are not traded report on every other day
+    put("shares_hist", pd.DataFrame(hist))                         # three companies never reported, two stopped three years ago, forty only report since the end of 2024, ten of them once a year
     put("shares", pd.DataFrame([{"cik": cik[c], "shares": base[c], "end": "2026-07-28", "date": cal[-1]} for j, c in enumerate(codes) if j not in (14, 15, 16, 17, 18) and c != "QQ-B"]))
     cusip = {c: f"{i:08d}{i % 10}" for i, c in enumerate(codes)}
     rows = []
