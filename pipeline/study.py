@@ -410,15 +410,28 @@ def funds_us(ctx: S.Ctx, extra: dict[str, pd.Series], split: int) -> list[dict]:
 
 
 # ---------------------------------------------------------------- looking only once a month
+def catch_up(ctx: S.Ctx, sims: list, n: int, slip) -> list:
+    """What somebody earns who only opens the page on the adjustment days and then trades until the holdings are the model's. The model
+    itself looks every day; what it bought and sold in between is made up for late."""
+    cw, out = ctx.extra.get("core"), []
+    for (f, a, p), x in zip(G.phases(ctx.market, "M"), sims):
+        days = [int(t) for t in S.schedule(ctx.cal, f, a, p) if t >= x.start]
+        none = np.zeros_like(ctx.ok)
+        out.append(S.simulate(ctx, np.array(days), none, none, np.zeros(ctx.ok.shape, "float32"), n, start=x.start, slip=slip, forced={t: list(x.holdings[t]) for t in days},
+                              core=(*cw, np.array(days)) if cw else None, grow=G.GROW))
+    return out
+
+
 def look(ctx: S.Ctx, Gp: dict, V: dict, slip) -> dict:
-    """Points a year that are lost by looking at the list only on adjustment days, buying and selling nothing in between
-    ({version: {"10": x, "20": y}}, monthly adjustment). The page says it next to the results, which assume a daily look."""
+    """Points a year that are lost by opening the page only on the adjustment days ({version: {"10": x, "20": y}}, monthly adjustment).
+    The page says it next to the results, which assume that every order is carried out on its day."""
     T, out = len(ctx.cal) - 1, {}
     for n in G.SIZES:
         done = {}
         for vk, (_, keys) in G.VERSIONS[ctx.market].items():
             tot, buy, way = G.total(ctx, Gp, keys, V), G.all_pass(ctx, Gp, keys), G.how(ctx, V, keys, vk)
-            done[vk] = [G.run(ctx, tot, buy, "M", n, slip, **{**way, **x})[0] for x in ({}, {"exit_": None})]
+            daily = G.run(ctx, tot, buy, "M", n, slip, **way)[0]
+            done[vk] = [daily, catch_up(ctx, daily, n, slip)]
         for vk, (_, two) in G.PAIRS.get(ctx.market, {}).items():
             done[vk] = [[S.Sim(G.halves(ctx, a, b)[0], max(a.start, b.start), a.invested, 0, 0, [], {}, 0.0) for a, b in zip(done[two[0]][i], done[two[1]][i])] for i in (0, 1)]
         for vk, (daily, rare) in done.items():

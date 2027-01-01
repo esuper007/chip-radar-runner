@@ -48,6 +48,7 @@ MUTANTS = [
     ("equal totals told apart by the last digit", P + "strategy.py", "SAME_RANK = 9 ", "SAME_RANK = 17 ", "tw", "recalc"),
     ("the year 2021 is part of the first half", P + "gates.py", 'OOS_FROM = "2021-01-01"', 'OOS_FROM = "2022-01-01"', "tw", "recalc"),
     ("no exchange rates in the three-market portfolio", P + "mix.py", "if c and fx is not None:", "if False:", "mix", "recalc"),
+    ("looking once a month: what was missed is never made up for", P + "study.py", "done[vk] = [daily, catch_up(ctx, daily, n, slip)]", 'done[vk] = [daily, G.run(ctx, tot, buy, "M", n, slip, **{**way, "exit_": None})[0]]', "tw", "study"),
     # the page
     ("a missing figure is shown as zero", PAGE, 'const num = (v, d = 1) => v == null || isNaN(v) ? "—" : ', "const num = (v, d = 1) => ", "tw", "page"),
     ("'keep' from 80 instead of 85", PAGE, "if (k >= 85) return {cls:\"go\", t:\"續抱\"", "if (k >= 80) return {cls:\"go\", t:\"續抱\"", "tw", "page"),
@@ -73,8 +74,8 @@ def build(code: Path, work: Path, market: str, *cmds: str) -> bool:
 
 def verdict(code: Path, work: Path, market: str, check: str) -> tuple[bool, str]:
     """(passed, what was said)"""
-    if check == "recalc":
-        r = sh(os.environ["RECALC"], "none" if market == "mix" else "store", "dist", market, cwd=work)
+    if check in ("recalc", "study"):
+        r = sh(os.environ["RECALC"], *(["-study"] if check == "study" else []), "none" if market == "mix" else "store", "dist", market, cwd=work)
         said = [x for x in r.stdout.splitlines() if x.startswith("DIFF")]
         if "fields compared" not in r.stdout:
             return False, "the second program stopped: " + (r.stdout + r.stderr)[-200:]
@@ -137,7 +138,7 @@ def main() -> None:
             sh(sys.executable, "-m", "pipeline.mix", "dist", cwd=work, PYTHONPATH=str(code))
             ok = True
         else:
-            ok = file == PAGE or check == "properties" or build(code, work, market, "build")
+            ok = file == PAGE or check == "properties" or build(code, work, market, *(["study"] if check == "study" else []), "build")
         passed, said = verdict(code, work, market, check) if ok else (False, "it does not even build")
         print(f"{'MISSED' if passed or not ok else 'caught'}  {name}  ({check} {market}: {said}, {time.time() - t0:.0f} s)", flush=True)
         if passed or not ok:
