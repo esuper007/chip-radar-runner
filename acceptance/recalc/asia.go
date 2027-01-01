@@ -1,11 +1,17 @@
 // China, Hong Kong and Japan.
 package main
 
-import "sort"
+import (
+	"math"
+	"sort"
+)
 
 func plain(dir, name string, asof int32) (*Market, Mat, Mat) {
 	p := since(Load(dir, "price", "code", "adj_close", "close", "volume"), dayOf(2014, 1, 1))
 	before(p, asof)
+	if name == "hk" {
+		fromExchange(p, Load(dir, "official", "code", "close", "volume"))
+	}
 	days := openDays(p)
 	have := map[int32]bool{}
 	for i, c := range p.Code() {
@@ -24,6 +30,27 @@ func plain(dir, name string, asof int32) (*Market, Mat, Mat) {
 	m.Px, m.Close = px, close
 	m.ages()
 	return m, close, vol
+}
+
+// fromExchange: on the days for which the exchange's own list is there, its close and volume count. The adjusted price keeps its distance to
+// the close. A close more than a tenth away is counted in other shares (split since then) and is not used.
+func fromExchange(p, list *Table) {
+	type key struct{ d, c int32 }
+	at := map[key]int{}
+	for i, d := range list.Date {
+		at[key{d, list.Code()[i]}] = i
+	}
+	c, a, v := p.Num["close"], p.Num["adj_close"], p.Num["volume"]
+	for i, d := range p.Date {
+		q, ok := at[key{d, p.Code()[i]}]
+		if !ok || d < 0 {
+			continue
+		}
+		x := list.Num["close"][q]
+		if r := x / c[i]; fin(r) && math.Abs(r-1) < .1 {
+			a[i], c[i], v[i] = a[i]*r, x, list.Num["volume"][q]
+		}
+	}
 }
 
 // tradedValue: average of 20 sessions; `least`: what the page shows
