@@ -111,6 +111,12 @@ def rsum(w: pd.DataFrame, n: int, minp: float = 0.6, dtype: str = "float32") -> 
     return w.rolling(n, min_periods=max(1, int(n * minp))).sum().astype(dtype)
 
 
+def day_mean(w: pd.DataFrame, n: int, minp: float = 0.6, dtype: str = "float32") -> pd.DataFrame:
+    """Average of n sessions. A day on which the source has nothing for the whole market is left out, it is not a day with nothing."""
+    s, lost = rsum(w, n, minp, dtype), w.isna().all(axis=1)
+    return s / n if not lost.any() else s.div(n - lost.rolling(n, min_periods=1).sum(), axis=0).astype(dtype)
+
+
 def streak(w: pd.DataFrame) -> pd.DataFrame:
     """Signed length of the current run of positive / negative values."""
     s = np.sign(w.fillna(0).values)
@@ -176,7 +182,7 @@ def trading_context(px: pd.DataFrame, vol: pd.DataFrame, close: pd.DataFrame | N
     cost250  volume-weighted average price of the last year = what the average buyer of that year paid
     high250  one-year high of the adjusted close; ma60  its 60-day average"""
     v = vol.fillna(0)
-    amt = rsum((close if close is not None else px).astype("float64") * vol, 20, 0.5, "float64") / 20
+    amt = day_mean((close if close is not None else px).astype("float64") * vol, 20, 0.5, "float64")
     pv = (px * vol).fillna(0).rolling(250, min_periods=120).sum()
     vv = v.rolling(250, min_periods=120).sum()
     p = px.ffill(limit=5)

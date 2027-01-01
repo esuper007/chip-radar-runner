@@ -179,6 +179,7 @@ func main() {
 		}
 	}
 	compareScreen(rep, m, R, sc)
+	steady(rep, m)
 	compareCharts(rep, m, R, sc, dist)
 	m.Close = nil
 	tick("screen and charts compared")
@@ -272,6 +273,34 @@ func (m *Market) alive(j int) bool {
 		}
 	}
 	return false
+}
+
+// steady: both programs read the same raw data, so a day on which the source is broken looks right to both. What gives it away is that
+// most of the stocks that could be ranked the day before no longer can.
+func steady(rep *Report, m *Market) {
+	T := len(m.G.Cal)
+	n := make([]int, T)
+	for t := range n {
+		for j := range m.Px {
+			if m.Ok != nil && m.Ok[j][t] || m.Ok == nil && m.Liquid[j][t] {
+				n[t]++
+			}
+		}
+	}
+	for t := 270; t < T; t++ {
+		var near []int
+		for u := max(0, t-20); u <= min(T-1, t+20); u++ {
+			if u != t {
+				near = append(near, n[u])
+			}
+		}
+		sort.Ints(near)
+		usual, least := near[len(near)/2], .5
+		if t >= T-5 {
+			least = .8
+		}
+		rep.add("count: stocks that can be ranked, day by day", iso(m.G.Cal[t]), float64(n[t]) >= least*float64(usual), n[t], usual)
+	}
 }
 
 func compareScreen(rep *Report, m *Market, R *RuleDef, sc Screen) {
