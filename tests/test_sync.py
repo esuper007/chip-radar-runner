@@ -181,3 +181,36 @@ def test_the_page_learns_when_it_was_last_checked_even_if_nothing_changed(tmp_pa
     sync.collect(tmp_path / "out", str(prev))
     again = json.loads(capsys.readouterr().out)
     assert [f["as"] for f in again["files"]] == ["data/_sync.json"] and not again["remove"]
+
+
+# ---------------------------------------------------------------- results that did not pass the acceptance
+def refuse(d, m, asof, why=("獨立重算：總分不一致（3 筆）",)):
+    (d / "_accept").mkdir(exist_ok=True)
+    (d / "_accept" / f"{m}.json").write_text(json.dumps({"market": m, "ok": False, "asof": asof, "at": "2027-01-12T00:10:00Z", "failed": list(why), "notes": []}))
+    return d
+
+
+def test_a_refused_market_is_told_to_the_page_and_to_the_viewer(tmp_path, monkeypatch, capsys):
+    at(monkeypatch, 2027, 1, 12, 0, 30)
+    dist = refuse(make(tmp_path / "dist", asof={"tw": "2027-01-08", "us": "2027-01-08", "cn": "2027-01-11", "hk": "2027-01-11", "jp": "2027-01-11"}), "tw", "2027-01-11")
+    prev = tmp_path / "prev.json"
+    prev.write_text(json.dumps({"due": {"tw": {"day": "2027-01-11", "trade": "2027-01-12", "at": "2027-01-12T00:00:00Z"}}, "files": {}}))
+    monkeypatch.setattr(sync, "fetch_dist", lambda: dist)
+    sync.collect(tmp_path / "out", str(prev))
+    page = json.loads((tmp_path / "out" / "data" / "_sync.json").read_text())
+    assert list(page["held"]) == ["tw"] and page["asof"]["tw"] == "2027-01-08"
+    capsys.readouterr()
+    sync.orders(tmp_path / "out", str(prev), "-")
+    said = capsys.readouterr().out
+    assert said.startswith("籌碼雷達：台股沒有通過驗收") and "總分不一致" in said and "先不要照台股下單" in said and "還沒到齊" not in said and "2027-01-08" in said
+
+
+def test_a_refused_day_is_not_waited_for(tmp_path, monkeypatch, capsys):
+    at(monkeypatch, 2027, 1, 12, 0, 30)
+    dist = refuse(make(tmp_path / "dist", asof="2027-01-08"), "tw", "2027-01-11")
+    prev = tmp_path / "prev.json"
+    prev.write_text(json.dumps({"due": {"tw": {"day": "2027-01-11", "trade": "2027-01-12", "at": "2027-01-12T00:00:00Z"}}}))
+    monkeypatch.setattr(sync, "fetch_dist", lambda: dist)
+    monkeypatch.setattr(sync, "start", lambda m: pytest.fail("no second run"))
+    sync.swap(str(prev))
+    assert "沒有通過驗收" in capsys.readouterr().out

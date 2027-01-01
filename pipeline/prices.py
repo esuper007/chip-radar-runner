@@ -127,7 +127,7 @@ def update_bench(store: Store, years_back: int = 14, last_day: dt.date | None = 
     if df.empty:
         log.warning("benchmark %s: no data", code)
         return
-    df = df.assign(date=pd.to_datetime(df["date"])).sort_values("date").drop_duplicates("date", keep="last")
+    df = df.assign(date=pd.to_datetime(df["date"])).sort_values("date", kind="stable").drop_duplicates("date", keep="last")
     if last_day is not None:
         df = df[df["date"] <= pd.Timestamp(last_day)]             # without a session that is still open
     jump = df["adj_close"].pct_change().abs()
@@ -277,7 +277,7 @@ def fx_series(store: Store) -> dict | None:
     if df.empty:
         return None
     x = df.assign(date=pd.to_datetime(df["date"])).pivot_table(index="date", columns="code", values="rate").sort_index().ffill().dropna()
-    return {"d": [str(d.date()) for d in x.index], "usd": [round(v, 4) for v in x["USDTWD"]], "cny": [round(v, 4) for v in x["USDTWD"] / x["USDCNY"]]}
+    return {"d": [str(d.date()) for d in x.index], "usd": [round(v, 7) for v in x["USDTWD"]], "cny": [round(v, 7) for v in x["USDTWD"] / x["USDCNY"]]}
 
 
 def fund_series(symbols: list[str], years_back: int = 13) -> dict[str, pd.Series]:
@@ -427,7 +427,7 @@ def _rescale(store: Store, have: pd.DataFrame, recent: pd.DataFrame) -> None:
     """On the first refetched day of each code, compare with the stored row. A dividend changes only
     adj_close; a split changes close, adj_close and volume (Yahoo adjusts all three). Older rows are
     rescaled by the same factors so the stored history stays continuous."""
-    first = recent.sort_values("date").groupby("code").first().reset_index()
+    first = recent.sort_values("date", kind="stable").groupby("code").first().reset_index()
     m = first.merge(have[["date", "code", "adj_close", "close"]], on=["date", "code"], suffixes=("", "_old"))
     m["k_adj"] = m["adj_close"] / m["adj_close_old"]
     m["k_close"] = m["close"] / m["close_old"]

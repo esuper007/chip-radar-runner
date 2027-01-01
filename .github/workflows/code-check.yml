@@ -1,0 +1,29 @@
+name: code-check
+# Every change of the program: unit tests, invented markets with every awkward case, and the test of the acceptance itself
+# (deliberate mistakes that all have to be noticed). Uses no market data.
+on:
+  push:
+    branches: [main, redesign]
+    paths: ["pipeline/**", "acceptance/**", "dashboard/**", "scripts/**", "tests/**", ".github/workflows/code-check.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: code-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt pytest playwright
+      - uses: actions/setup-go@v5
+        with: { go-version-file: acceptance/recalc/go.mod, cache-dependency-path: acceptance/recalc/go.sum }
+      - run: sudo apt-get install -y -q fonts-noto-cjk >/dev/null
+      - name: Unit tests
+        run: env -u GITHUB_ACTIONS python -m pytest -q tests      # the tests work on folders, not on the store
+      - name: Invented markets, and deliberate mistakes that all have to be noticed
+        run: python acceptance/mutants.py /tmp/invented

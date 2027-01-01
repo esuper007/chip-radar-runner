@@ -23,6 +23,7 @@ from .strategy import CORE_BAND, KIN_CORR, KIN_DAYS, pct_rank
 DIST = Path("dist")
 SHARDS = 8
 SERIES_DAYS = 130
+HALT_DAYS = 25          # a stock without a trade for longer is no longer shown
 
 # chip facts shown for reference only: they are not part of the rule (label, unit, decimals, factor -> shown value)
 REFERENCE = {
@@ -50,7 +51,7 @@ CHART_SCALE = {"foreign_net_60": 0.01, "trust_net_60": 0.01}           # factor 
 CHART_LABELS = {"le10_pct": ("10 張以下小股東持股比例", "%"), "m100_400_pct": ("100–400 張持股比例", "%"), "foreign_net_60": ("外資 60 日買賣超占股本", "%"), "trust_net_60": ("投信 60 日買賣超占股本", "%"), "foreign_ratio": ("外資持股比率", "%"), "sbl_dtc": ("借券賣出回補天數", "天"),
                 "short_margin_ratio": ("券資比", "%"), "rev_yoy_3m": ("近 3 個月營收年增率", "%"), "big400_pct": ("400 張以上大戶持股", "%"),
                 "f13_act_share": ("持有它的集中型投資人比例", "%"), "inst_own_pct": ("13F 機構持股", "%"), "short_interest_pct": ("空單占流通股數", "%"),
-                "holders_chg_q": ("股東戶數季變化", "%"), "margin_amt_ratio": ("融資餘額是日均成交額的幾倍", "倍"), "margin_chg_20": ("融資餘額 20 日變化", "%"), "short_qty_chg_20": ("融券餘量 20 日變化", "%"),
+                "holders_chg_q": ("股東戶數和上次公布比的變化", "%"), "margin_amt_ratio": ("融資餘額是日均成交額的幾倍", "倍"), "margin_chg_20": ("融資餘額 20 日變化", "%"), "short_qty_chg_20": ("融券餘量 20 日變化", "%"),
                 "north_pct": ("陸股通持股", "%"), "south_pct": ("南向持股", "%"), "short_sell_ratio_20": ("沽空占成交量", "%"),
                 "short_pos_value_ratio": ("淡倉是日均成交額的幾倍", "倍"), "short_pos_pct": ("大口空賣餘額", "%"), "margin_ratio_jp": ("信用倍率", "倍"),
                 "margin_buy_vol": ("融資買殘是日均量的幾倍", "倍")}
@@ -112,8 +113,8 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
     clean(out_dir, {"summary.js", "screen.js", "own.js", "study.json", "nav.json", "walk_nav.json", "basis.json", "history.json"} | {f"series_{i}.js" for i in range(SHARDS)})
     T = len(fs.calendar) - 1
     t = fs.calendar[T]
-    alive = fs.price.iloc[-5:].notna().any()
-    px_now = fs.price.iloc[-5:].ffill().iloc[-1]
+    alive = fs.price.iloc[-HALT_DAYS:].notna().any()               # a halt for a reduction of capital lasts two to three weeks
+    px_now = fs.price.iloc[-HALT_DAYS:].ffill().iloc[-1]
     prev = fs.price.ffill(limit=5)
     chg1 = (prev.iloc[-1] / prev.iloc[-2] - 1) if T else px_now * np.nan
     liquid = fs.liquid.iloc[-1].fillna(False).astype(bool) if fs.liquid is not None else pd.Series(True, index=fs.codes)
@@ -197,19 +198,21 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
                            "core": {"c": str(fs.codes[core[0]]), "n": _s(fs.meta["name"].get(fs.codes[core[0]])), "w": round(float(core[1][T]), 4), "band": round(CORE_BAND * 100)} if core else None,
                            "anchor": G.ANCHOR[mk], "cost": [round(x, 5) for x in _costs(mk)], "min_value": _min_value(mk), "top": G.TOP_CAP.get(mk), "oos_from": G.OOS_FROM,
                            "bench": _bench(mk)}
-        summary["gates"] = {k: {"name": g.name, "ask": g.ask, "need": g.need, "gap": g.gap, "weight": g.weight, "floor": round(g.floor * 100), "free": g.free, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": i.why} for i in g.inputs
+        said, differ = G.claims(mk, study), G.compared(mk, res["versions"])
+        summary["gates"] = {k: {"name": g.name, "ask": g.ask, "need": g.need, "gap": g.gap, "weight": g.weight, "floor": round(g.floor * 100), "free": g.free, "inputs": [{"k": i.key, "label": i.label, "unit": i.unit, "nd": i.nd, "sign": i.sign, "why": "。".join(x for x in (i.why, said.get(i.key)) if x)} for i in g.inputs
                                                                           if i.key in res["V"]], **({"must": {"k": g.must.key, "label": g.must.label, "unit": g.must.unit, "nd": g.must.nd, "why": g.must.why}} if g.must else {})} for k, g in gates.items() if k in res["G"]}
         summary["v"] = {}
         for vk, v in res["versions"].items():
             r = v["rank"][T]
-            bad = [j for j in np.argsort(np.where(np.isfinite(r), r, 9)) if np.isfinite(r[j])][:20]
-            summary["v"][vk] = {"name": v["name"], "note": (G.VERSION_NOTES.get(mk, {}) | G.PAIR_NOTES.get(mk, {})).get(vk), "exit": round((1 - v["exit"]) * 100), **({"pair": 1} if v.get("pair") else {}), "gates": v["gates"], "n_pass": v["n_pass"], "list": {str(n): [str(fs.codes[j]) for j in js] for n, js in v["list"].items()},
+            bad = [j for j in np.argsort(np.where(np.isfinite(r), r, 9), kind="stable") if np.isfinite(r[j])][:20]
+            summary["v"][vk] = {"name": v["name"], "note": "。".join(x for x in ((G.VERSION_NOTES.get(mk, {}) | G.PAIR_NOTES.get(mk, {})).get(vk), differ.get(vk)) if x) or None, "exit": round((1 - v["exit"]) * 100), **({"pair": 1} if v.get("pair") else {}), "gates": v["gates"], "n_pass": v["n_pass"], "list": {str(n): [str(fs.codes[j]) for j in js] for n, js in v["list"].items()},
                                 "left": {str(n): [[str(fs.codes[j]), why] for j, why in x.items()] for n, x in v["left"].items()},
                                 "names": {str(fs.codes[j]): _s(fs.meta["name"].get(fs.codes[j])) for js in v["list"].values() for j in js},
                                 "avoid": [str(fs.codes[j]) for j in bad], "perf": v["perf"], "book": v["book"]}
         books = [b for v in res["versions"].values() for b in v["book"].values()]
         shown = {h["c"] for b in books for k in ("held", "buys", "closed") for h in b[k]} | ({str(fs.codes[core[0]])} if core else set())
-        summary["px"] = {r["c"]: r["px"] for r in rows if r["c"] in shown}             # last prices of what the model holds or has just sold: the page works out the viewer's shares
+        last_px = fs.price.ffill().iloc[-1]                        # also of a stock that has been halted for long: whoever holds it still owns it
+        summary["px"] = {c: _r(last_px[c], 3) for c in sorted(shown) if c in last_px.index and np.isfinite(last_px[c])}             # last prices of what the model holds or has just sold: the page works out the viewer's shares
         summary["ex"] = paid_out(fs, shown)
         summary["study"] = study or {}
         summary["live"] = live or {}

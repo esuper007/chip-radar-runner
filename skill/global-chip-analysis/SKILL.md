@@ -89,7 +89,7 @@ r = next(r for r in rows if r['c'] == '2330'); ver = next(iter(s['v']))
   ```bash
   gh api -X POST repos/esuper007/chip-radar-runner/actions/workflows/market-daily.yml/dispatches -f ref=main -f 'inputs[market]=tw'
   ```
-  輸入一律寫成 `-f 'inputs[名稱]=值'`，各市場有自己的執行佇列。五個市場一起：`all-markets.yml`。重算成績與依據：`weekly-study.yml`（`inputs[market]=all`）。回補歷史：`backfill.yml`（`market`、`start`）。
+  輸入一律寫成 `-f 'inputs[名稱]=值'`，各市場有自己的執行佇列。五個市場一起：`scripts/sync.py refresh --all`。重算成績與依據：`weekly-study.yml`（`inputs[market]=all`）。回補歷史：`backfill.yml`（`market`、`start`）。
 - 把 `dist` 搬進儀表板：runner repo 的 `scripts/sync.py`，用法寫在檔案開頭。
 - 對照 ETF 或匯率有缺時，觸發 `research.yml`（`inputs[task]=refs`、`inputs[market]=tw|us|cn`）重抓，再重算那個市場。
 - 失敗時先看 `dist/_logs/<市場>.log`。權杖 `DATA_TOKEN`（只能讀寫私有 repo 的內容）失效時，每個工作都會在存取資料時失敗，要請使用者更新 Secret。`SEC_CONTACT` 是 SEC 要求的聯絡 email，只能放在 Secret。

@@ -9,6 +9,7 @@
   refs   what the results are compared with, read again: the index fund (tw, us, cn) and the exchange rates (tw)
   study  the weekly evidence, written to dist/_research/ instead of the page's folder
   quarterly  tw: income statement and balance sheet of every company, for tests of earnings quality
+  accept a full build and the acceptance (acceptance/check.py), written to dist/_research/accept/; `study`: the weekly evidence too, a date: going back to that day
   opens  the model's trades priced at the open of the day instead of its close
 
 Rule of this public repo: the log only shows field names and counts. Results go to the PRIVATE data repo.
@@ -353,7 +354,29 @@ def quarterly(market: str, *args) -> None:
     log.info("quarterly: %d rows, %d companies, %d empty answers, columns %s", len(a), a["code"].nunique(), fail, list(a.columns))
 
 
-TASKS = {"study": study, "quarterly": quarterly, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd, "opens": opens, "probe": probe}
+def accept(market: str, *args) -> None:
+    """What the daily job would do with this branch, without publishing it."""
+    import shutil
+    import subprocess
+    from pathlib import Path as P
+    from .store import ROOT
+    py = lambda *a: subprocess.run([sys.executable, *a]).returncode
+    if "study" in args and py("-m", "pipeline.run", "study", market) or py("-m", "pipeline.run", "build", market):
+        raise SystemExit("the build failed")
+    bad = py("acceptance/check.py", str(ROOT), "dist", market, *(["--study"] if "study" in args else []))
+    for day in [a for a in args if a[:2] == "20"]:                                  # the results as they would have been on that day
+        bad = py("acceptance/rewind.py", str(ROOT), "dist", market, day) or bad
+    out = P("dist/_research/accept")
+    shutil.rmtree(out / market, ignore_errors=True)
+    shutil.copytree(P("dist") / market, out / market)
+    for f in (P("dist/_accept") / f"{market}.json", P("/tmp") / f"recalc_{market}.json"):
+        if f.exists():
+            shutil.copy(f, out / f"{market}_{'check' if '_accept' in str(f) else 'details'}.json")
+    if bad:
+        log.error("acceptance of %s: not passed", market)
+
+
+TASKS = {"accept": accept, "study": study, "quarterly": quarterly, "fill": fill, "refs": refs, "holders": holders, "inst": inst, "f13": f13, "f13check": f13check, "ftd": ftd, "opens": opens, "probe": probe}
 
 
 def main() -> None:

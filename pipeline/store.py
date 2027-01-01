@@ -62,6 +62,7 @@ class Store:
         self.replaced: set[Path] = set()                     # files rewritten wholesale (e.g. price rescale)
         self._cache: dict[str, pd.DataFrame] = {}
         self.only: set | None = None                         # research: load just these codes (saves memory)
+        self.lean = False                                    # building a page: read large datasets again instead of keeping them
         self.seen: dict[str, str] = {}                       # version of every file as this job downloaded it
 
     # ---------- sync with GitHub Release ----------
@@ -149,6 +150,10 @@ class Store:
     def _path(self, dataset: str, year: int) -> Path:
         return self.dir / f"{dataset}_{year}.parquet"
 
+    def files(self, dataset: str) -> list[str]:
+        """The year files of a dataset. `shares_*` alone would also take in `shares_hist_2019.parquet`, which is another dataset."""
+        return [f for f in sorted(glob.glob(str(self.dir / f"{dataset}_*.parquet"))) if Path(f).stem[len(dataset) + 1:].isdigit()]
+
     def append(self, dataset: str, df: pd.DataFrame, keys=("date", "code")) -> None:
         if df is None or df.empty:
             return
@@ -172,7 +177,7 @@ class Store:
         """Replace a dataset wholesale (used to purge bad rows); every year file is re-uploaded as-is."""
         df = df.copy()
         df["date"] = pd.to_datetime(df["date"])
-        years = {int(Path(f).stem.rsplit("_", 1)[1]) for f in glob.glob(str(self.dir / f"{dataset}_*.parquet"))}
+        years = {int(Path(f).stem.rsplit("_", 1)[1]) for f in self.files(dataset)}
         for y in years | set(df["date"].dt.year.unique().tolist()):
             p = self._path(dataset, int(y))
             part = df[df["date"].dt.year == y]
@@ -183,17 +188,30 @@ class Store:
 
     def load(self, dataset: str, since: dt.date | None = None) -> pd.DataFrame:
         if dataset not in self._cache:
-            files = sorted(glob.glob(str(self.dir / f"{dataset}_*.parquet")))
+            files = self.files(dataset)
             if not files:
                 return pd.DataFrame()
             parts = [pd.read_parquet(f) for f in files]
             if self.only is not None and "code" in parts[0].columns and dataset not in ("bench", "taifex"):
                 parts = [d[d["code"].isin(self.only)] for d in parts]
-            self._cache[dataset] = pd.concat(parts, ignore_index=True)
-        df = self._cache[dataset]
+            df = pd.concat(parts, ignore_index=True)
+            del parts
+            if not (self.lean and len(df) > 300_000):
+                self._cache[dataset] = df
+        else:
+            df = self._cache[dataset]
         if since is not None and not df.empty and df["date"].min() < pd.Timestamp(since):
             df = df[df["date"] >= pd.Timestamp(since)]           # only copy when there is something to cut
         return df
+
+    def each(self, dataset: str, since=None):
+        """The files of a dataset one after the other, for tables that are too large to hold at once. Nothing is kept."""
+        for f in self.files(dataset):
+            d = pd.read_parquet(f)
+            if since is not None and len(d):
+                d = d[d["date"] >= pd.Timestamp(since)]
+            if len(d):
+                yield d
 
     def dates(self, dataset: str) -> set[dt.date]:
         df = self.load(dataset)
