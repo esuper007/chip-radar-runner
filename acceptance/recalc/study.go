@@ -353,9 +353,19 @@ func (m *Market) evidence(rep *Report, R *RuleDef, dist string) {
 	for _, n := range sizes {
 		navs := map[string][2][][]float64{}
 		for _, v := range R.Versions {
-			w := v
-			w.Rare = true
-			navs[v.Key] = [2][][]float64{m.several(R, v, "M", n, false), m.several(R, w, "M", n, false)}
+			var two [2][][]float64
+			for _, p := range phases(R, "M") { // whoever opens the page only on the adjustment days then trades until the holdings are the model's
+				f := m.Follow(R, v, p, n, nil, nil)
+				adj, want := m.G.schedule(p), map[int][]int{}
+				for t := range adj {
+					want[t] = append([]int{}, f.Held[t]...)
+				}
+				late := v
+				late.Rare = true
+				two[0] = append(two[0], f.Nav)
+				two[1] = append(two[1], m.Follow(R, late, p, n, want, func(t int) bool { return adj[t] }).Nav)
+			}
+			navs[v.Key] = two
 		}
 		for k, two := range R.Pairs {
 			var o [2][][]float64
