@@ -59,7 +59,7 @@ def fetch_shares() -> pd.DataFrame:
     if not frames:
         return pd.DataFrame()
     df = pd.concat(frames)
-    df = df.sort_values("end").drop_duplicates("cik", keep="last")
+    df = df.sort_values("end", kind="stable").drop_duplicates("cik", keep="last")
     return df[["cik", "val", "end"]].rename(columns={"val": "shares"})
 
 
@@ -487,7 +487,7 @@ def cusip_codes(ftd: pd.DataFrame, codes: pd.Index) -> pd.Series:
     one can be a temporary symbol; taking it would drop the company from the whole history.)"""
     m = ftd.dropna(subset=["cusip", "code"])
     m = m[m["code"].isin(codes)]
-    return m.assign(cusip=m["cusip"].str.upper().str.zfill(9)).sort_values("date").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
+    return m.assign(cusip=m["cusip"].str.upper().str.zfill(9)).sort_values("date", kind="stable").drop_duplicates("cusip", keep="last").set_index("cusip")["code"]
 
 
 def f13_factors(f13: pd.DataFrame, ftd: pd.DataFrame, cal: pd.DatetimeIndex, codes: pd.Index) -> dict:
@@ -741,7 +741,7 @@ def symbols(store: Store) -> dict[str, str]:
     uni = store.load("universe")
     if uni.empty:
         return {}
-    u = uni.sort_values("date").drop_duplicates("code", keep="last")
+    u = uni.sort_values("date", kind="stable").drop_duplicates("code", keep="last")
     funds = fund_codes(store)
     return {c: c.replace(".", "-") for c in u["code"] if c not in funds}
 
@@ -806,26 +806,26 @@ def company_value(mcap: pd.DataFrame, held: pd.DataFrame | None, value20: pd.Dat
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide
+    from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide, with_trade
     from ..prices import later_splits, today_shares
 
     s = pd.Timestamp(since)
     price = store.load("price", s)
-    sv = store.load("shortvol", s)
     si = store.load("si", s)
     ins = store.load("insider", s)
-    ftd = store.load("ftd", s)
     f13 = store.load("f13", s)
     uni = store.load("universe")
     shr, shr_hist = store.load("shares"), store.load("shares_hist")
 
     cal = pd.DatetimeIndex(sorted(pd.to_datetime(price["date"].unique())))
-    u = uni.sort_values("date").drop_duplicates("code", keep="last").set_index("code")
+    u = uni.sort_values("date", kind="stable").drop_duplicates("code", keep="last").set_index("code")
     funds = fund_codes(store)          # closed-end funds / ETFs are not stocks: keep them out entirely
     codes = pd.Index(sorted((set(price["code"].unique()) & set(u.index)) - funds), name="code")
     # --- share counts restated in today's share basis (Yahoo's prices and volumes already are) ---
     k = later_splits(cal, codes, store.load("splits"))
-    sv, si, ftd = (class_codes(x, codes) for x in (sv, si, ftd))
+    ours = lambda x: x[x["code"].isin(codes)] if len(x) else x      # the files name every security in the country; only ours are kept
+    si = ours(class_codes(si, codes))
+    ftd = pd.concat([ours(class_codes(x, codes)) for x in store.each("ftd", s)] or [pd.DataFrame()], ignore_index=True)
     si = today_shares(si, "si", k)
     ftd = today_shares(ftd, "fails", k)
     # --- point-in-time: data only counts from the day it was actually public ---
@@ -838,7 +838,10 @@ def build_factors(store: Store, since: str = "2014-01-01"):
 
     px = W(price, "adj_close", 0, "float64")
     vol = W(price, "volume")
-    dollar_vol = W(price, "close") * vol
+    close = W(price, "close")
+    px = with_trade(px, close, vol)
+    del price                                                       # the large tables go as soon as their columns are laid out
+    dollar_vol = close * vol
 
     # 13F: shares held by all reporting managers and their number, by ticker (CUSIP -> ticker via the fails-to-deliver files)
     q = None
@@ -847,31 +850,37 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         q = q.groupby(["date", "code"]).agg(inst_shares=("inst_shares", "sum"), n_mgr=("n_mgr", "sum")).reset_index()
     one = main_security(u["cik"].reindex(codes), dollar_vol.mean(), None if q is None else q.groupby("code")["n_mgr"].mean())
 
-    # shares outstanding: what each company's own filings said at the time (SEC cover pages, CIK -> ticker);
-    # quarters without a filing on record fall back to the nearest known figure
-    shares = pd.DataFrame(index=cal, columns=codes, dtype="float32")
-    if not shr.empty:
-        last = shr.sort_values("end").drop_duplicates("cik", keep="last").set_index("cik")["shares"]
-        sh_map = u["cik"].map(last)
-        shares = pd.DataFrame(sh_map.reindex(codes).values[None, :].repeat(len(cal), 0), index=cal,
-                              columns=codes).astype("float32")
-    if not shr_hist.empty:
-        h = shr_hist.assign(code=shr_hist["cik"].map(one)).dropna(subset=["code"])
+    # shares outstanding: what each company's own filings said at the time (SEC cover pages, CIK -> ticker), known from a few days
+    # after the cover date on. Before a company's first filing nobody knew the number, and one that is two years old is not used.
+    parts = [x for x in (shr_hist[["date", "cik", "shares"]] if len(shr_hist) else shr_hist,
+                         shr.assign(date=pd.to_datetime(shr["end"], errors="coerce"))[["date", "cik", "shares"]].dropna() if len(shr) else shr) if len(x)]
+    shares = pd.DataFrame(np.nan, index=cal, columns=codes, dtype="float32")
+    if parts:
+        h = pd.concat(parts, ignore_index=True).drop_duplicates(["date", "cik"], keep="last")
+        h = h.assign(code=h["cik"].map(one)).dropna(subset=["code"])
         h = today_shares(h, "shares", k)
         h["date"] = pd.to_datetime(h["date"]) + pd.Timedelta(days=SHARES_LAG)
-        hw = W(h, "shares", 400).where(lambda x: x > 0)
-        shares = hw.where(hw.notna(), hw.bfill()).where(lambda x: x.notna(), shares)
+        shares = W(h, "shares", 400)
     sh = shares.where(shares > 0)
 
     f: dict[str, pd.DataFrame] = {}
     # FINRA short volume ratio (off-exchange short selling share)
+    sv, day, ms = [], [], {}
+    for x in store.each("shortvol", s):                            # the largest table: every security in the country, every day
+        day.append(x.groupby("date")[["short_vol", "total_vol"]].sum())
+        sv.append(ours(class_codes(x, codes)))
+    if sv:
+        day = pd.concat(day).groupby(level=0).sum()
+        ms["全市場放空量比%"] = day["short_vol"] / day["total_vol"] * 100
+    sv = pd.concat(sv, ignore_index=True) if sv else pd.DataFrame()
     shv, tot = W(sv, "short_vol"), W(sv, "total_vol")
+    del sv
     f["short_vol_ratio_20"] = rsum(shv, 20) / rsum(tot, 20).where(lambda x: x > 0) * 100
     # short interest
     if not si.empty:
         si_w = W(si, "si", 15)
         f["short_interest_pct"] = si_w / sh * 100
-        f["short_interest_chg"] = pct_chg(W(si, "si", 15), 15)
+        f["short_interest_chg"] = pct_chg(W(si, "si", 15, "float64"), 15)
         f["short_interest_dtc"] = si_w / (rsum(vol, 20) / 20).where(lambda x: x > 0)
     # fails to deliver
     if not ftd.empty:
@@ -879,7 +888,7 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["ftd_pct_20"] = W(ftd_pub, "fails", 12) / sh * 100
     # insiders (90-day window)
     if not ins.empty:
-        mcap = W(price, "close") * sh
+        mcap = close * sh
         # typing errors in the forms (a total in the price field) give values larger than the company: leave them out
         real = lambda c: since_start(W(ins, c).fillna(0), ins).where(lambda x: (x <= mcap * 0.1) | (x == 0) | x.isna(), 0)
         bv, sv_ = real("ins_buy_value"), real("ins_sell_value")
@@ -889,40 +898,32 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     # 13F institutional ownership (quarterly)
     held = None
     if q is not None:
-        q = today_shares(q.sort_values("date"), "inst_shares", k)
+        q = today_shares(q.sort_values("date", kind="stable"), "inst_shares", k)
         lag = 70  # 13F appears ~45 days after quarter end; ffill a full quarter
         held = W(q, "inst_shares", lag).shift(32)
         f["inst_own_pct"] = held / sh * 100
     if not f13.empty and not ftd.empty and "w_act" in f13:
         f.update(f13_factors(f13, ftd, cal, codes))
+    del f13, ftd, ftd_pub, si, q
     f.update(price_context(px, vol, shares))
 
     # the $3 floor uses the price the stock really traded at that day (Yahoo closes are split-adjusted,
     # so a stock that later did reverse splits would otherwise look expensive in the past)
-    raw_close = W(price, "close") if k is None else W(price, "close") * k
+    raw_close = close if k is None else close * k
     liquid = (rsum(dollar_vol, 20) / 20 >= 2_000_000) & (raw_close >= 3)
-    try:        # counts only: stock-days that passed the old (split-adjusted) floor but not the as-traded one
-        old_liq = (rsum(dollar_vol, 20) / 20 >= 2_000_000) & (W(price, "close") >= 3)
-        log.info("us liquidity: %d stock-days removed by the as-traded price floor (of %d)",
-                 int((old_liq & ~liquid).values.sum()), int(old_liq.values.sum()))
-    except Exception:
-        pass
+    del dollar_vol
     meta = u.reindex(codes)[["name", "mkt"]].assign(industry="")
     sic = store.load("sic")
     if not sic.empty:
-        last_sic = sic.sort_values("date").drop_duplicates("cik", keep="last").set_index("cik")["sic"]
+        last_sic = sic.sort_values("date", kind="stable").drop_duplicates("cik", keep="last").set_index("cik")["sic"]
         meta["industry"] = u["cik"].reindex(codes).map(last_sic).map(sector).fillna("")
     meta["name"] = meta["name"].map(nice_name, na_action="ignore")
-    ms = {}
-    if not sv.empty:
-        g = sv.groupby("date")
-        ms["全市場放空量比%"] = g["short_vol"].sum() / g["total_vol"].sum() * 100
     if not ins.empty:
         ms["內部人淨買(百萬美元)"] = net / 1e6
 
     fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
-    fs_.raw = trading_context(px, vol, W(price, "close"))
-    size = company_value(W(price, "close") * sh, None if held is None else W(price, "close") * held, fs_.raw["value20"])
+    fs_.raw = trading_context(px, vol, close)
+    size = company_value(close * sh, None if held is None else close * held, fs_.raw["value20"])
     size.loc[:, ~np.isin(codes, one.values)] = np.nan
     fs_.raw["mcap"] = size.astype("float32")
     fs_.raw["traded"] = raw_close.iloc[-300:]                         # closes as traded, to see what a holder was paid

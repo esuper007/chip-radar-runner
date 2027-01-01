@@ -62,7 +62,7 @@ class Inp:
     unit: str
     nd: int
     why: str
-    zero: bool = False      # no record means zero (a stock nobody is short in), not "unknown"
+    zero: bool = False      # no record means zero (no insider bought), not "unknown"
     scale: float = 1.0      # factor value x scale = the number shown
 
 
@@ -90,13 +90,15 @@ GATES = {
             Inp("mid_chg_13w", 1, "100–400 張持股比例一季變化", "百分點", 2, "這個級距多半是國內大戶，法人買賣超看不到他們")),
             gap="最近一季股本變動超過 3%（增資、減資或分割），或集保資料不到一季，持股級距不能前後比較，所以沒有分數，也不會買進。"),
         "short": Gate("空方沒盯上", "借券賣出和融券放空的壓力大不大", (
-            Inp("sbl_dtc", -1, "借券賣出回補天數", "天", 1, "借券賣出餘額要幾天的成交量才能補完，愈多代表法人空方部位愈重", zero=True),
-            Inp("short_margin_ratio", -1, "券資比", "%", 1, "融券餘額相對融資餘額，愈高代表放空的散戶愈多；一起看可以讓回檔變小"))),
+            Inp("sbl_dtc", -1, "借券賣出回補天數", "天", 1, "借券賣出餘額要幾天的成交量才能補完，愈多代表法人空方部位愈重"),
+            Inp("short_margin_ratio", -1, "券資比", "%", 1, "融券餘額相對融資餘額，愈高代表放空的散戶愈多；一起看可以讓回檔變小")),
+            gap="交易所這幾天的借券或融資融券資料沒有公布，所以沒有分數，也不會買進。"),
         "price": Gate("股價有確認", "股價是不是真的在反映買盤", (HIGH, COST)),
         "calm": Gate("走勢平穩", "漲跌是不是太劇烈", (CALM,), need=False),
         "rev": Gate("營收在成長", "最近公布的月營收有沒有加速", (
             Inp("rev_accel", 1, "營收加速", "百分點", 1, "近 3 個月營收年增率，比三個月前的同一個數字高多少"),
             Inp("rev_yoy_3m", 1, "近 3 個月營收年增率", "%", 1, "最近 3 個月合計營收和去年同期比")),
+            gap="最近沒有連續公布月營收（公司漏報，或上市還不夠久），算不出成長，所以沒有分數，也不會買進。",
             must=Inp("rev_trend", 1, "近 3 個月平均營收比 12 個月平均", "%", 1, "要高於 0。低於 0 代表營收在走下坡：不買，已經持有的也賣掉")),
         "holders": Gate("股東人數減少", "持有這檔股票的人是不是變少了", (
             Inp("holders_chg_13w", -1, "股東人數一季變化", "%", 1, "同樣的股數由比較少的人持有，表示股票在集中"),), need=False),
@@ -113,7 +115,8 @@ GATES = {
     },
     "cn": {
         "big": Gate("籌碼在集中", "股東人數是不是在減少", (
-            Inp("holders_chg_q", -1, "股東戶數季變化", "%", 1, "股東戶數減少，表示股票從散戶集中到少數人手上"),)),
+            Inp("holders_chg_q", -1, "股東戶數季變化", "%", 1, "股東戶數減少，表示股票從散戶集中到少數人手上"),),
+            gap="半年內沒有公布過股東戶數，所以沒有分數，也不會買進。"),
         "price": Gate("股價有確認", "股價是不是站在高檔", (HIGH,)),
         "calm": Gate("走勢平穩", "是不是已經追高或波動太大", (
             CALM, Inp("ret_20", -1, "近 20 日漲跌", "%", 1, "短線沒有急漲，追高在陸股歷來吃虧"))),
@@ -214,6 +217,13 @@ def core_weight(ctx: S.Ctx) -> tuple | None:
     return j, pd.Series(w).ffill().bfill().values
 
 
+def filled(fs, key: str, a: np.ndarray, rows=slice(None)) -> np.ndarray:
+    """The fact with the value it is ranked with where there is none: a stock that is not in a list the exchange did publish has no
+    short sellers (0). Where the list itself is missing the fact stays unknown."""
+    fill = (getattr(fs, "raw", None) or {}).get(f"fill_{key}")
+    return a if fill is None else np.where(np.isnan(a), fill.values[rows], a)
+
+
 def gate_percentiles(ctx: S.Ctx, V: dict, gates: dict | None = None) -> dict[str, np.ndarray]:
     out = {}
     for k, g in (gates or GATES[ctx.market]).items():
@@ -221,29 +231,39 @@ def gate_percentiles(ctx: S.Ctx, V: dict, gates: dict | None = None) -> dict[str
         for i in g.inputs:
             if i.key not in V:
                 continue
-            a = np.nan_to_num(V[i.key]) if i.zero else V[i.key]
+            a = np.nan_to_num(V[i.key]) if i.zero else filled(ctx.fs, i.key, V[i.key])
             r = S.pct_rank(a, ctx.ok)
             parts.append(r if i.sign > 0 else 1 - r)
         if parts:
-            out[k] = S.pct_rank(S.nanmean_stack(parts), ctx.ok)
+            out[k] = S.pct_rank(S.snap(np.mean(parts, axis=0), S.SAME_RANK), ctx.ok)          # one of its facts is missing: no score
     return out
 
 
 def total(ctx: S.Ctx, G: dict, keys, V: dict | None = None, once: bool = False) -> np.ndarray:
-    """Average of the gate percentiles, each as often as it counts (NaN where the market's essential fact is missing).
-    once=True: no gate counts more than once."""
+    """Average of the gate percentiles, each as often as it counts. NaN where the market's essential fact or a gate that has to be
+    passed is missing: an average of the other gates would let missing data earn a high total. once=True: no gate counts more than once."""
     own = GATES[ctx.market]
     times = lambda k: min(own[k].weight, 1) if once else own[k].weight
     t = S.nanmean_stack([G[k] for k in keys if k in G for _ in range(times(k) if k in own else 1)])
     need = NEED.get(ctx.market)
     if need and V is not None:
         t = np.where(np.isfinite(V[need]), t, np.nan) if need in V else np.full_like(t, np.nan)
-    return np.where(ctx.ok, t, np.nan).astype("float32")
+    for k in keys:
+        g = own.get(k)
+        if k in G and (g is None or (g.need and not g.free)):
+            t = np.where(np.isfinite(G[k]), t, np.nan)
+    return np.where(ctx.ok, t, np.nan)
 
 
 def soft(market: str, keys) -> list:
     """The gates that only count in the total."""
     return [k for k in keys if k in GATES[market] and not GATES[market][k].need]
+
+
+def unlisted(ctx: S.Ctx, k: str, p: np.ndarray) -> np.ndarray:
+    """Stocks a free gate does not apply to: no figure, although the exchange's list is there (China: no margin trading)."""
+    known = (getattr(ctx.fs, "raw", None) or {}).get(f"listed_{k}")
+    return ~np.isfinite(p) if known is None else ~np.isfinite(p) & known.values
 
 
 def all_pass(ctx: S.Ctx, G: dict, keys, block: bool = True) -> np.ndarray:
@@ -255,7 +275,7 @@ def all_pass(ctx: S.Ctx, G: dict, keys, block: bool = True) -> np.ndarray:
         for k in keys:
             g = GATES[ctx.market].get(k)
             if g is None or g.need:
-                ok &= (G[k] >= (g.floor if g else PASS)) | (~np.isfinite(G[k]) if g and g.free else False)
+                ok &= (G[k] >= (g.floor if g else PASS)) | (unlisted(ctx, k, G[k]) if g and g.free else False)
     return ok
 
 
@@ -282,13 +302,14 @@ def phases(market: str, freq: str, few: bool = False) -> list:
 
 def keep_mask(ctx: S.Ctx, r: np.ndarray, sched: np.ndarray, keep: float = KEEP, exit_: float | None = EXIT) -> np.ndarray:
     """Which holdings survive each day: best 15% on adjustment days, better than 40% on the others. A stock halted that
-    day has no rank and is left alone; one that never trades again (delisted, merged) is closed at its last price."""
+    day has no rank and is left alone; one that never trades again (delisted, merged) is closed at its last price. One that trades
+    and is large enough but lacks a chip figure stays until the next adjustment day, and is sold if the figure is still missing then."""
     traded = np.isfinite(ctx.px)
     T = len(traded)
     last = np.where(traded.any(axis=0), T - 1 - np.argmax(traded[::-1], axis=0), -1)
     gone = (np.arange(T)[:, None] > last[None, :]) & (last < T - 60)[None, :]
     z = np.where(np.isfinite(r), r, np.where(traded | gone, 0.0, 1.0))
-    k = np.ones_like(ctx.ok) if exit_ is None else z >= exit_
+    k = np.ones_like(ctx.ok) if exit_ is None else (z >= exit_) | (ctx.ok & ~np.isfinite(r))
     k[sched] = z[sched] >= keep
     return k
 
@@ -431,6 +452,8 @@ def book(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, freq: str, n: int = N, exit_: 
             rk = float(seen[-1]) if len(seen) else None
             row.update({"k": None if rk is None else points(rk), "s": "none" if rk is None else "keep" if rk >= KEEP else
                         "next" if rk >= exit_ or not np.isfinite(ctx.px[t, j]) else "sell"})
+            if row["s"] == "keep" and np.isfinite(ctx.px[t, j]) and not np.isfinite(r[-1, j]):
+                row["s"] = "next"                                  # a chip figure is missing: sold on the adjustment day if it still is
             if bad is not None and bad[t, j]:
                 row["fade"] = 1
             if j in sim.trims:                                     # grown to more than twice its share: part of it is sold
@@ -512,7 +535,7 @@ def waiting(ctx: S.Ctx, sim: S.Sim, tot: np.ndarray, buy: np.ndarray, blocked: n
     r = S.pct_rank(tot[t:], ctx.ok[t:])[0]
     cj, codes = ctx.extra["core"][0] if ctx.extra.get("core") else -1, {str(c): j for j, c in enumerate(ctx.codes)}
     held = [int(j) for a, b, j, _ in sim.trades if b < 0 and j != cj and (t not in sim.holdings or j in sim.holdings[t])] + [codes[x["c"]] for x in buys]
-    stay = [j for j in held if not r[j] < KEEP]                  # no rank today (halted): it stays
+    stay = [j for j in held if r[j] >= KEEP or (not np.isfinite(r[j]) and not np.isfinite(ctx.px[t, j]))]      # halted today: it stays
     free = buy.copy()
     free[t, held] = False
     out, left = pick(ctx, tot, free, n, own=stay, size=size)

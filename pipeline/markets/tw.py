@@ -326,6 +326,7 @@ def holder_factors(tdcc: pd.DataFrame, shares: pd.DataFrame, cal: pd.DatetimeInd
     A change compares with the table that many weeks earlier (up to five weeks older where one is missing: the tables were
     monthly until April 2015). It is left out when the number of shares changed by more than 3% in between, because a split,
     a reduction or new shares move holders into another size class without anyone buying."""
+    from ..factors import snap
     t = tdcc.assign(date=pd.to_datetime(tdcc["date"])).drop_duplicates(["date", "code"], keep="last")
     days = pd.DatetimeIndex(np.sort(t["date"].unique()))
     first = cal.searchsorted(days + HOLDER_DELAY)                  # first session on which each table may be used
@@ -352,8 +353,8 @@ def holder_factors(tdcc: pd.DataFrame, shares: pd.DataFrame, cal: pd.DatetimeInd
         ok = (i >= 0) & ((want - days[np.maximum(i, 0)]).days <= 35)
         i = np.maximum(i, 0)
         with np.errstate(all="ignore"):
-            d = (tab[c] / tab[c][i] - 1) * 100 if pct else tab[c] - tab[c][i]
-            same = np.abs(n / n[i] - 1) <= 0.03
+            d = snap((tab[c] / tab[c][i] - 1) * 100 if pct else tab[c] - tab[c][i], 7)      # no change is exactly 0, not 2e-15
+            same = np.abs(n / n[i] - 1) <= 0.03 + 1e-9          # a stock dividend of exactly 3% is common, and is not more than 3%
         f[name] = daily(np.where(ok[:, None] & same, d, np.nan))
     return f
 
@@ -634,7 +635,12 @@ def revenue_factors(rev: pd.DataFrame, W) -> dict:
     rev_accel    how much that growth improved versus three months earlier (pp)
     rev_high     1 when the three-month average is the highest of the last twelve months
     rev_trend    three-month average versus the average of the last twelve months (%); below zero sales are fading"""
-    r = rev.sort_values(["code", "ym"]).drop_duplicates(["code", "ym"], keep="last").copy()
+    r = rev.drop_duplicates(["code", "ym"], keep="last").copy()
+    # one row for every calendar month between a company's first and last report: three rows are three months, also when one was skipped
+    r["m"] = r["ym"] // 100 * 12 + r["ym"] % 100 - 1
+    a = r.groupby("code")["m"].agg(["min", "max"])
+    every = pd.DataFrame({"code": np.repeat(a.index.values, a["max"] - a["min"] + 1), "m": np.concatenate([np.arange(x, y + 1) for x, y in a.values])}) if len(a) else r[["code", "m"]]
+    r = every.merge(r, on=["code", "m"], how="left").sort_values(["code", "m"]).reset_index(drop=True)
     g = r.groupby("code")
     r3 = g["rev"].transform(lambda x: x.rolling(3, min_periods=3).sum())
     l3 = g["rev_ly"].transform(lambda x: x.rolling(3, min_periods=3).sum())
@@ -647,6 +653,7 @@ def revenue_factors(rev: pd.DataFrame, W) -> dict:
     r["rev_high"] = (r["_r3"] >= hi * 0.9999).astype("float32").where(hi.notna())
     r12 = g["rev"].transform(lambda x: x.rolling(12, min_periods=10).mean())
     r["rev_trend"] = ((r["_r3"] / 3 / r12.where(r12 > 0) - 1) * 100).clip(-100, 500)
+    r = r[r["rev"].notna()]                                        # not the months that were only put in between
     return {k: W(r, k, 45) for k in ("rev_yoy_3m", "rev_yoy", "rev_accel", "rev_high", "rev_trend")}
 
 
@@ -944,7 +951,7 @@ def update_weekly_monthly(store: Store) -> None:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2012-01-01"):
-    from ..factors import FactorSet, cap_day, chg, pct_chg, price_context, rsum, streak, trading_context, wide
+    from ..factors import Facts, FactorSet, cap_day, chg, listed, pct_chg, price_context, rsum, streak, trading_context, wide
 
     s = pd.Timestamp(since)
     price = store.load("price", s)
@@ -957,6 +964,17 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     tdcc = store.load("tdcc", s)
     ins = store.load("insider", s)
     uni = store.load("universe")
+
+    totals = {}                                                     # market-level series
+    if not inst.empty:
+        g = inst.groupby("date")
+        totals["外資買賣超(億股)"] = (g["foreign"].sum() + g["foreign_dealer"].sum()) / 1e8
+        totals["投信買賣超(億股)"] = g["trust"].sum() / 1e8
+    if not margin.empty:
+        totals["融資餘額(萬張)"] = margin.groupby("date")["margin_bal"].sum() / 1e4
+        totals["融券餘額(萬張)"] = margin.groupby("date")["short_bal"].sum() / 1e4
+    if not sbl.empty:
+        totals["借券賣出餘額(億股)"] = sbl.groupby("date")["sbl_bal"].sum() / 1e8
 
     days = set()
     for d in (price, quote, inst):
@@ -987,27 +1005,32 @@ def build_factors(store: Store, since: str = "2012-01-01"):
         ev = pd.DataFrame({"date": cal[pos], "code": tr["code"].values, "pre_close": tr["close"].values,
                            "ref_price": tr["next_ref"].values, "mkt": "TPEx"})
         exr = pd.concat([exr, ev], ignore_index=True) if not exr.empty else ev
-    px, qual = official_adjusted(W(quote, "close", 0, "float64"), W(price, "close", 0, "float64"), W(price, "adj_close", 0, "float64"), exr, cal, codes)
-    vol = W(quote, "volume")
-    vol = vol.where(vol.notna(), W(price, "volume"))
-    shares = W(qfii, "shares", 260)
+    official = W(quote, "close", 0, "float64")
+    px, qual = official_adjusted(official, W(price, "close", 0, "float64"), W(price, "adj_close", 0, "float64"), exr, cal, codes)
+    # A price is a close of one of the two exchanges. The other source repeats the last price while a stock is halted and knows
+    # stocks from the emerging board; neither can be bought or sold at a close.
+    px = px.where(official.notna())
+    vol = W(quote, "volume", 0, "float64")
+    vol = vol.where(vol.notna(), W(price, "volume", 0, "float64"))
+    del price, tref                                                # large tables go as soon as their columns are laid out
+    shares = W(qfii, "shares", 260, "float64")
     shares = shares.ffill().bfill()
 
-    f: dict[str, pd.DataFrame] = {}
+    f = Facts(("sbl_dtc", "short_margin_ratio", "dealer_net_20"))
     sh = shares.where(shares > 0)
     bps = lambda x: x / sh * 1e4  # basis points of shares outstanding
 
     # --- 法人
     fo = W(inst, "foreign").fillna(0) + W(inst, "foreign_dealer").fillna(0)
     tr = W(inst, "trust")
-    ds = W(inst, "dealer_self")
+    ds = W(inst, "dealer_self", 0, "float64")
     has_inst = W(inst, "inst_total").notna()
     fo = fo.where(has_inst)
     day = (rsum(vol, 20) / 20).shift(1)
     for n in (20, 60):
         f[f"foreign_net_{n}"] = bps(rsum(cap_day(fo, day), n))
         f[f"trust_net_{n}"] = bps(rsum(cap_day(tr, day), n))
-    f["dealer_net_20"] = bps(rsum(ds, 20))
+    f["dealer_net_20"] = bps(rsum(ds, 20, dtype="float64"))
     f["foreign_streak"] = streak(fo)
     f["trust_streak"] = streak(tr)
     fr = W(qfii, "foreign_ratio", 5)
@@ -1015,19 +1038,32 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     f["foreign_ratio_chg_60"] = chg(fr, 60)
 
     # --- 信用 (margin balances are in lots of 1000 shares)
-    mb = W(margin, "margin_bal", 3)      # margin is published at night: carry last value
-    sb = W(margin, "short_bal", 3)
+    mb = W(margin, "margin_bal", 3, "float64")      # margin is published at night: carry last value
+    sb = W(margin, "short_bal", 3, "float64")
     f["margin_ratio"] = mb * 1000 / sh * 100
     f["margin_chg_20"] = pct_chg(mb, 20)
     f["margin_use"] = mb / W(margin, "margin_limit", 3).where(lambda x: x > 0) * 100
     f["short_margin_ratio"] = sb / mb.where(mb > 0) * 100
+    # a stock that is not in a list that did come out has no margin trading or cannot be borrowed: nobody is short in it
+    at = pd.Series("TWSE", index=codes)
+    for d in (uni, quote):
+        if not d.empty:
+            at.update(d.sort_values("date", kind="stable").drop_duplicates("code", keep="last").set_index("code")["mkt"])
+    none = lambda df, x: (listed(df, df["mkt"], at, cal, codes) & x.isna() & official.notna()) if not df.empty else x.isna() & False
+    no_margin = none(margin, mb)
+    del margin
+    zero = lambda m: pd.DataFrame(np.where(m, 0.0, np.nan), index=cal, columns=codes).astype("float32")
+    fill = {"short_dtc": zero(no_margin)}
+    fill["short_margin_ratio"] = zero(no_margin | ((mb == 0) & (sb == 0))).where(~((mb == 0) & (sb > 0)), np.inf)       # short sellers and not one buyer on margin: no ratio is more extreme
 
     # --- 借券
-    sbl_bal = W(sbl, "sbl_bal", 3)
+    sbl_bal = W(sbl, "sbl_bal", 3, "float64")
     f["sbl_ratio"] = sbl_bal / sh * 100
-    f["sbl_chg_20"] = chg(f["sbl_ratio"], 20)
+    fill.update(dict.fromkeys(("sbl_dtc", "sbl_ratio", "sbl_chg_20", "sbl_sell_20"), zero(none(sbl, sbl_bal))))
     f["sbl_sell_20"] = rsum(W(sbl, "sbl_sell"), 20) / rsum(vol, 20).where(lambda x: x > 0) * 100
-    adv = (rsum(vol, 20) / 20).where(lambda x: x > 0)
+    del sbl
+    f["sbl_chg_20"] = chg(f["sbl_ratio"], 20)
+    adv = (rsum(vol, 20, dtype="float64") / 20).where(lambda x: x > 0)
     f["sbl_dtc"] = sbl_bal / adv                         # 借券賣出餘額 / 日均量 = 回補天數
     f["short_dtc"] = sb * 1000 / adv                     # 融券餘額 / 日均量
 
@@ -1061,6 +1097,7 @@ def build_factors(store: Store, since: str = "2012-01-01"):
     if not rev.empty:
         f.update(revenue_factors(rev, W))
 
+    del inst, dtr
     # --- 價格背景
     f.update(price_context(px, vol, shares))
 
@@ -1072,10 +1109,10 @@ def build_factors(store: Store, since: str = "2012-01-01"):
 
     meta = pd.DataFrame(index=codes)
     if not uni.empty:
-        u = uni.sort_values("date").drop_duplicates("code", keep="last").set_index("code")
+        u = uni.sort_values("date", kind="stable").drop_duplicates("code", keep="last").set_index("code")
         meta = meta.join(u[["name", "industry", "mkt"]])
     if not quote.empty:
-        qn = quote.sort_values("date").drop_duplicates("code", keep="last").set_index("code")
+        qn = quote.sort_values("date", kind="stable").drop_duplicates("code", keep="last").set_index("code")
         meta["name"] = meta.get("name", pd.Series(dtype=str)).fillna(qn["name"]) if "name" in meta else qn["name"]
         meta["mkt"] = meta["mkt"].fillna(qn["mkt"]) if "mkt" in meta else qn["mkt"]
 
@@ -1088,22 +1125,15 @@ def build_factors(store: Store, since: str = "2012-01-01"):
             ms["外資台指期淨未平倉(口)"] = tx["fut_foreign_oi"]
         if {"opt_foreign_call_amt", "opt_foreign_put_amt"} <= set(tx.columns):
             ms["外資選擇權淨未平倉(億元)"] = (tx["opt_foreign_call_amt"] - tx["opt_foreign_put_amt"]) / 1e5
-    tot_inst = store.load("inst", s)
-    if not tot_inst.empty:
-        g = tot_inst.groupby("date")
-        ms["外資買賣超(億股)"] = (g["foreign"].sum() + g["foreign_dealer"].sum()) / 1e8
-        ms["投信買賣超(億股)"] = g["trust"].sum() / 1e8
-    if not margin.empty:
-        ms["融資餘額(萬張)"] = margin.groupby("date")["margin_bal"].sum() / 1e4
-        ms["融券餘額(萬張)"] = margin.groupby("date")["short_bal"].sum() / 1e4
-    if not sbl.empty:
-        ms["借券賣出餘額(億股)"] = sbl.groupby("date")["sbl_bal"].sum() / 1e8
+    ms.update(totals)
 
     qual += foreign_flow_check(W(qfii, "foreign_shares", 0), fo, sh)
     fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.quality = qual
     close = qc
     fs_.raw = trading_context(px, vol, close)
+    fs_.raw["age"] = official.notna().cumsum()                      # sessions since the listing on one of the two exchanges
+    fs_.raw.update({f"fill_{k}": v for k, v in fill.items()})
     fs_.raw["mcap"] = (close * sh).astype("float32")
     fs_.raw["traded"] = W(quote, "close").iloc[-300:]                 # closes as traded, to see what a holder was paid
     fs_.raw["trust_amt"] = (tr * close).astype("float32")           # 投信當日買賣超金額
@@ -1143,9 +1173,15 @@ def official_adjusted(C, yc, ya, exr, cal, codes):
                            detail=f"官方除權息事件 {int(both.values.sum())} 筆，與 Yahoo 調整差異超過 1% 的有 {int(diff)} 筆"
                                   + (f"（如 {ex}）；一律採用官方參考價" if diff else "")))
     ro = (C / C.shift(1)) * F
-    ry = ya / ya.shift(1)
-    r = ro.where(ro.notna(), ry)
     have = C.notna() | ya.notna()
+    # After days without a close (a halt, or a day the other source lacks too) the last known price counts, or the move over those
+    # days would be lost. Over a halt only the other source carries the price: fewer shares change it without a trade.
+    last_y = ya.where(ya.notna(), np.where(have, np.inf, np.nan)).ffill().shift(1)      # of the last day with any price; inf = not from this source
+    ry = (ya / last_y).where(last_y < np.inf)
+    G = np.log(F).cumsum()
+    Gc = G.where(C.notna()).ffill().shift(1)
+    rc = C / C.ffill().shift(1) * np.exp(G - Gc)
+    r = ro.where(ro.notna(), ry).where(lambda x: x.notna(), rc)
     idx = r.fillna(1.0).where(have.cumsum() > 0).cumprod()
     idx = idx.where(have)
     last_px = C.ffill().iloc[-1].fillna(yc.ffill().iloc[-1])

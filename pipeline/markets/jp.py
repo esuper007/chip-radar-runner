@@ -259,23 +259,24 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, trading_context, wide
+    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, since_start, trading_context, wide, with_trade
 
     s = pd.Timestamp(since)
     price, sp, mg, inv = (store.load(x, s) for x in ("price", "short_pos", "mtall", "invtype"))
     uni = store.load("universe")
     cal = pd.DatetimeIndex(sorted(pd.to_datetime(price["date"].unique())))
-    u = uni.sort_values("date").drop_duplicates("code", keep="last").set_index("code")
+    u = uni.sort_values("date", kind="stable").drop_duplicates("code", keep="last").set_index("code")
     codes = pd.Index(sorted(set(price["code"].unique())), name="code")
-    W = lambda df, col, lim=0: wide(df, col, cal, codes, lim)
-    px, vol = W(price, "adj_close"), W(price, "volume")
+    W = lambda df, col, lim=0, dtype="float32": wide(df, col, cal, codes, lim, dtype)
+    px, vol = wide(price, "adj_close", cal, codes, 0, "float64"), W(price, "volume")
+    px = with_trade(px, W(price, "close"), vol)
     f = {}
     if not sp.empty:
         f["short_pos_pct"] = since_start(W(sp, "short_pos_pct", 5).fillna(0), sp).where(px.notna())
         f["short_pos_chg_20"] = chg(f["short_pos_pct"], 20)
         f["short_reporters"] = since_start(W(sp, "short_reporters", 5).fillna(0), sp).where(px.notna())
     if not mg.empty:
-        b, sl = W(mg, "margin_buy_bal", 3), W(mg, "margin_sell_bal", 3)
+        b, sl = W(mg, "margin_buy_bal", 3, "float64"), W(mg, "margin_sell_bal", 3, "float64")
         f["margin_buy_pct"] = W(mg, "margin_buy_pct", 3)          # 買殘佔上市股數%
         f["margin_ratio_jp"] = b / sl.where(sl > 0)                      # 信用倍率
         f["margin_buy_vol"] = b / (rsum(vol, 20) / 20).where(lambda x: x > 0)   # 買残 / 平均出来高 (日数)

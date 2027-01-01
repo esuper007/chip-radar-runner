@@ -23,6 +23,7 @@ from .strategy import CORE_BAND, KIN_CORR, KIN_DAYS, pct_rank
 DIST = Path("dist")
 SHARDS = 8
 SERIES_DAYS = 130
+HALT_DAYS = 25          # a stock without a trade for longer is no longer shown
 
 # chip facts shown for reference only: they are not part of the rule (label, unit, decimals, factor -> shown value)
 REFERENCE = {
@@ -112,8 +113,8 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
     clean(out_dir, {"summary.js", "screen.js", "own.js", "study.json", "nav.json", "walk_nav.json", "basis.json", "history.json"} | {f"series_{i}.js" for i in range(SHARDS)})
     T = len(fs.calendar) - 1
     t = fs.calendar[T]
-    alive = fs.price.iloc[-5:].notna().any()
-    px_now = fs.price.iloc[-5:].ffill().iloc[-1]
+    alive = fs.price.iloc[-HALT_DAYS:].notna().any()               # a halt for a reduction of capital lasts two to three weeks
+    px_now = fs.price.iloc[-HALT_DAYS:].ffill().iloc[-1]
     prev = fs.price.ffill(limit=5)
     chg1 = (prev.iloc[-1] / prev.iloc[-2] - 1) if T else px_now * np.nan
     liquid = fs.liquid.iloc[-1].fillna(False).astype(bool) if fs.liquid is not None else pd.Series(True, index=fs.codes)
@@ -202,14 +203,15 @@ def write(fs: FactorSet, res: dict | None, freshness: dict, quality: dict, live:
         summary["v"] = {}
         for vk, v in res["versions"].items():
             r = v["rank"][T]
-            bad = [j for j in np.argsort(np.where(np.isfinite(r), r, 9)) if np.isfinite(r[j])][:20]
+            bad = [j for j in np.argsort(np.where(np.isfinite(r), r, 9), kind="stable") if np.isfinite(r[j])][:20]
             summary["v"][vk] = {"name": v["name"], "note": (G.VERSION_NOTES.get(mk, {}) | G.PAIR_NOTES.get(mk, {})).get(vk), "exit": round((1 - v["exit"]) * 100), **({"pair": 1} if v.get("pair") else {}), "gates": v["gates"], "n_pass": v["n_pass"], "list": {str(n): [str(fs.codes[j]) for j in js] for n, js in v["list"].items()},
                                 "left": {str(n): [[str(fs.codes[j]), why] for j, why in x.items()] for n, x in v["left"].items()},
                                 "names": {str(fs.codes[j]): _s(fs.meta["name"].get(fs.codes[j])) for js in v["list"].values() for j in js},
                                 "avoid": [str(fs.codes[j]) for j in bad], "perf": v["perf"], "book": v["book"]}
         books = [b for v in res["versions"].values() for b in v["book"].values()]
         shown = {h["c"] for b in books for k in ("held", "buys", "closed") for h in b[k]} | ({str(fs.codes[core[0]])} if core else set())
-        summary["px"] = {r["c"]: r["px"] for r in rows if r["c"] in shown}             # last prices of what the model holds or has just sold: the page works out the viewer's shares
+        last_px = fs.price.ffill().iloc[-1]                        # also of a stock that has been halted for long: whoever holds it still owns it
+        summary["px"] = {c: _r(last_px[c], 3) for c in sorted(shown) if c in last_px.index and np.isfinite(last_px[c])}             # last prices of what the model holds or has just sold: the page works out the viewer's shares
         summary["ex"] = paid_out(fs, shown)
         summary["study"] = study or {}
         summary["live"] = live or {}

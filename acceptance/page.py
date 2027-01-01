@@ -1,0 +1,240 @@
+"""Everything a viewer can open, in a real browser: python acceptance/page.py <results folder> [--quick] [--all]
+
+  stocks   every stock of every market is opened and read: figures, labels, reasons and what to do with it have to follow from the data
+  choices  every version, size and frequency, on a computer and on a phone, light and dark: no error, no text running out of the
+           page, and the sentences and tables say what the data say
+--quick opens only the stocks that are ranked or held; --all also repeats the stocks with every version of the rule.
+"""
+from __future__ import annotations
+
+import functools
+import http.server
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+HERE = Path(__file__).resolve().parent
+MARKETS = ("tw", "us", "cn", "hk", "jp")
+bad: dict[str, list] = {}
+done = {"stocks": 0, "screens": 0, "labels": 0}
+
+
+def fail(what: str, detail: str = "") -> None:
+    bad.setdefault(what, []).append(detail)
+
+
+def serve(folder: Path) -> int:
+    class H(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=str(folder)))
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s.server_address[1]
+
+
+def site(dist: Path, page: Path) -> Path:
+    d = Path(tempfile.mkdtemp(prefix="page_"))
+    shutil.copy(page, d / "index.html")
+    (d / "data").mkdir()
+    for m in (*MARKETS, "mix"):
+        if (dist / m).exists():
+            os.symlink((dist / m).resolve(), d / "data" / m)
+    (d / "data" / "_sync.json").write_text('{"synced_at":"2026-12-31T23:00:00Z"}')
+    return d
+
+
+def browser(p):
+    for exe in (None, "/usr/bin/google-chrome", "/usr/bin/chromium"):
+        try:
+            return p.chromium.launch(**({"executable_path": exe} if exe else {}), args=["--no-sandbox", "--disable-background-networking"])
+        except Exception:
+            continue
+    raise SystemExit("no browser")
+
+
+def tab(b, port: int, w: int, h: int, phone=False, dark=False, prefs=None, market="mix"):
+    cx = b.new_context(viewport={"width": w, "height": h}, is_mobile=phone, has_touch=phone, color_scheme="dark" if dark else "light")
+    cx.route(re.compile(r"^https://"), lambda r: r.abort())
+    pg = cx.new_page()
+    errs: list = []
+    pg.on("pageerror", lambda e: errs.append(str(e)[:200]))
+    pg.on("console", lambda m: errs.append(m.text[:200]) if m.type == "error" and "ERR_" not in m.text and "favicon" not in m.text else None)
+    pg.add_init_script("try{localStorage.setItem('prefs2',%s);localStorage.setItem('market','%s')}catch(e){}" % (json.dumps(json.dumps({"v": 3, **(prefs or {})})), market))
+    pg.goto(f"http://127.0.0.1:{port}/index.html")
+    pg.wait_for_function("document.querySelectorAll('.panel:not([hidden])').length>0 && !/載入中/.test(document.getElementById('asof').textContent)", timeout=60000)
+    return cx, pg, errs
+
+
+BROKEN = re.compile(r"undefined|NaN|\bnull\b|Infinity|\[object|�|−−|\+-|--%")
+
+
+def look(pg, errs, where: str, phone: bool) -> str:
+    """What every screen has to satisfy, whatever it shows."""
+    done["screens"] += 1
+    t = pg.inner_text("#main")
+    if m := BROKEN.search(t):
+        fail("broken text", f"{where}: {t[max(0, m.start() - 30):m.end() + 20]!r}")
+    if errs:
+        fail("error in the browser", f"{where}: {errs[:2]}")
+        errs.clear()
+    if pg.evaluate("document.documentElement.scrollWidth>innerWidth+1"):
+        fail("page is wider than the screen", where)
+    out = pg.evaluate("""()=>{const W=innerWidth,o=[];for(const e of document.querySelectorAll('.panel:not([hidden]) *')){const r=e.getBoundingClientRect();if(!r.width||!r.height||r.right<=W+2)continue;
+      let q=e,ok=false;while(q=q.parentElement){const s=getComputedStyle(q).overflowX;if(s==='auto'||s==='scroll'||s==='hidden'){ok=true;break}}if(!ok&&!e.closest('svg'))o.push(e.tagName+'.'+e.className+' '+(e.innerText||'').slice(0,30))}return o.slice(0,3)}""")
+    if out:
+        fail("something sticks out of the page", f"{where}: {out}")
+    return t
+
+
+def pct(x, d=1):
+    v = round(x * 100 + 0.0, 12)
+    s = f"{abs(v) + 1e-9:,.{d}f}"
+    if abs(abs(v) * 10 ** d % 1 - .5) < 1e-6:
+        HALF.add(("-" if v < 0 else "") + s + "%")
+    return ("-" if v < 0 and float(s.replace(',', '')) else "") + s + "%"
+
+
+def has(t: str, want: str, what: str, where: str) -> None:
+    near = {want}
+    if m := re.search(r"([+-]?)([\d,]+\.\d)%$", want):                # 24.35% may be shown as 24.3% or 24.4%: the data file is already rounded
+        near |= {f"{want[:m.start()]}{m[1]}{float(m[2].replace(',', '')) + q:,.1f}%" for q in ((-.1, .1) if AT_HALF(want) else ())}
+    if not any(x in t for x in near):
+        fail(what, f"{where}: {want}")
+
+
+HALF: set = set()
+
+
+def AT_HALF(s: str) -> bool:
+    return s.lstrip("+") in HALF
+
+
+def market_page(pg, t: str, s: dict, ver: str, key: str, where: str) -> None:
+    v = s["v"][ver]
+    b, f = v["book"][key], v["perf"][key]["full"]
+    for k in ("ann", "ann_b"):
+        has(t, pct(f[k]), f"results: {k}", where)
+    for k in ("mdd", "mdd_b", "rdd", "rdd_w"):
+        has(t, pct(-f[k]), f"results: {k}", where)
+    rows = pg.evaluate("[...document.querySelectorAll('#holdBody>table.hm tbody tr')].map(r=>[r.dataset.c,r.querySelector('.pill')?.innerText,r.querySelector('td.t')?.innerText])")
+    held = {h["c"]: h for h in b["held"]}
+    if b.get("core"):
+        held[b["core"]["c"]] = b["core"]
+    if {r[0] for r in rows} != set(held):
+        fail("list of holdings", where)
+    for c, pill, tot in rows:
+        h = held.get(c, {})
+        if h is b.get("core"):
+            continue
+        sell = h["s"] == "sell"
+        if sell != ("賣" in (pill or "") and "可能" not in pill) or (h["s"] == "keep" and not h.get("to") and pill != "續抱"):
+            fail("state of a holding", f"{where} {c}: {pill} / {h['s']}")
+    wait = pg.evaluate("[...document.querySelectorAll('#buyBody tbody tr')].map(r=>r.dataset.c)")
+    if wait != b["wait"]:
+        fail("waiting list", where)
+    n = len(b["held"]) + bool(b.get("core"))
+    has(t, f"持股名單 {n} 檔", "number of holdings", where)
+    sells = [h for h in b["held"] if h["s"] == "sell"]
+    top = pg.inner_text(".ans").replace("\n", "")
+    act = bool(sells or b["buys"] or any(h.get("to") for h in b["held"]) or (b.get("core") or {}).get("do"))
+    if not act and re.search(r"[買賣] \d+ 檔|減碼", top):
+        fail("headline asks for orders that do not exist", f"{where}: {top}")
+    if act and "不用動" in top:
+        fail("headline says nothing to do although there are orders", f"{where}: {top}")
+    avoid = pg.evaluate("[...document.querySelectorAll('#avoidBody button')].map(r=>r.dataset.open)")
+    if avoid != v["avoid"]:
+        fail("list to avoid", where)
+    years = [y for y in v["perf"][key]["years"] if y.get("b") is not None]
+    lag = sum(y["p"] < y["b"] for y in years)
+    has(t, f"{len(years)} 年中有 {lag} 年輸給" if lag else f"回測的 {len(years)} 年都贏過", "years behind the fund", where)
+    has(t, f"今天有 {v['n_pass']} 檔過關", "number that passes", where)
+
+
+def mix_page(t: str, x: dict, k: str, where: str) -> None:
+    f = x["v"][k]["full"]
+    for q in ("ann", "ann_b"):
+        has(t, pct(f[q]), f"three markets: {q}", where)
+    for q in ("mdd", "mdd_b", "rdd", "rdd_w"):
+        has(t, pct(-f[q]), f"three markets: {q}", where)
+    w = x["v"][k]["now"]["w"]
+    if abs(sum(w.values()) - 1) > .002:
+        fail("three markets: shares do not add up", where)
+    for y in x["v"][k]["years"]:
+        d = y["p"] - y["b"]
+        has(t, ("+" if round(d * 100, 1) > 0 else "") + pct(d), "three markets: difference of a year", f"{where} {y['y']}")
+
+
+def main() -> None:
+    a = [x for x in sys.argv[1:] if not x.startswith("--")]
+    quick, every = "--quick" in sys.argv, "--all" in sys.argv
+    dist = Path(a[0])
+    page = Path(a[1]) if len(a) > 1 else HERE.parent / "dashboard" / "index.html"
+    folder = site(dist, page)
+    port = serve(folder)
+    only = next((x.split("=")[1] for x in sys.argv if x.startswith("--only=")), None)
+    sums = {m: json.loads((dist / m / "summary.js").read_text()) for m in MARKETS if (dist / m / "summary.js").exists()}
+    mix = json.loads((dist / "mix" / "summary.js").read_text()) if (dist / "mix" / "summary.js").exists() else None
+    if only:
+        sums, mix = {m: s for m, s in sums.items() if m == only}, mix if only == "mix" else None
+    js = (HERE / "page.js").read_text()
+    with sync_playwright() as p:
+        b = browser(p)
+        # --- every choice
+        first = next(iter(mix["v"])).split("|")[0] if mix else None
+        for w, h, phone, dark in ((1280, 900, False, False), (390, 844, True, True)):
+            if mix:
+                for k in mix["v"]:
+                    ver, key, sp = k.split("|")
+                    cx, pg, errs = tab(b, port, w, h, phone, dark, {"ver": {"tw": ver}, "freq": key[0], "n": key[1:], "split": sp})
+                    pg.evaluate("document.querySelectorAll('details').forEach(d=>d.open=true)")
+                    where = f"three markets {k} {w}px"
+                    mix_page(look(pg, errs, where, phone), mix, k, where)
+                    cx.close()
+            for m, s in sums.items():
+                for ver in s.get("v") or [None]:
+                    for key in (("M10", "M20", "Q10", "Q20") if ver else ("M10",)):
+                        cx, pg, errs = tab(b, port, w, h, phone, dark, {"ver": {m: ver} if ver else {}, "freq": key[0], "n": key[1:]}, m)
+                        pg.wait_for_timeout(150)
+                        pg.wait_for_function("document.querySelector('#holdBody tr,#listBody tr')!==null", timeout=60000)
+                        pg.evaluate("document.querySelectorAll('details').forEach(d=>d.open=true)")
+                        where = f"{m} {ver} {key} {w}px"
+                        t = look(pg, errs, where, phone)
+                        if ver:
+                            market_page(pg, t, s, ver, key, where)
+                        cx.close()
+        # --- every stock
+        for m, s in sums.items():
+            for ver in (list(s.get("v") or [None]) if every else list(s.get("v") or [None])[:1]):
+                for key in ("M10",):
+                    cx, pg, errs = tab(b, port, 1280, 900, prefs={"ver": {m: ver} if ver else {}, "freq": key[0], "n": key[1:]}, market=m)
+                    pg.wait_for_function("document.querySelector('#holdBody tr,#listBody tr')!==null", timeout=60000)
+                    codes = None
+                    if quick:
+                        rows = json.loads((dist / m / "screen.js").read_text())["rows"]
+                        codes = [r["c"] for i, r in enumerate(rows) if (r["ok"] and (i % 4 == 0 or m == "tw")) or i % 40 == 0]
+                    pg.set_default_timeout(0)
+                    r = pg.evaluate(f"async a=>await ({js})(a)", {"market": m, "codes": codes, "ver": ver, "key": key})
+                    done["stocks"] += r["seen"]["n"]
+                    done["labels"] += r["seen"]["labels"]
+                    for k, x in r["bad"].items():
+                        bad.setdefault(f"stock: {k}", []).extend([f"{m} {ver}: {z}" for z in x["some"]] + [""] * (x["n"] - len(x["some"])))
+                    if errs:
+                        fail("error in the browser", f"{m} stocks: {errs[:2]}")
+                    cx.close()
+        b.close()
+    shutil.rmtree(folder)
+    for k, x in sorted(bad.items()):
+        print(f"FAIL  page  {k}  {len(x)}" + ("  " + " || ".join(z for z in x[:3] if z) if "--show" in sys.argv else ""))
+    print(f"page: {done['stocks']} stocks opened, {done['labels']} labels read, {done['screens']} screens, {len(bad)} kinds of errors")
+    sys.exit(min(len(bad), 99))
+
+
+if __name__ == "__main__":
+    main()

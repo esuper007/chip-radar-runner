@@ -3,7 +3,8 @@
   python -m pipeline.run daily    <market> [--date YYYY-MM-DD]
   python -m pipeline.run backfill <market> --start YYYY-MM-DD [--end ...] [--max-minutes 330]
   python -m pipeline.run prices   <market> [--years 12]
-  python -m pipeline.run build    <market> [--backtest]
+  python -m pipeline.run build    <market>      results -> dist/<market>/ (nothing is sent anywhere yet)
+  python -m pipeline.run keep     <market>      after the acceptance: store the lists and orders that are about to be published
 """
 from __future__ import annotations
 
@@ -104,6 +105,7 @@ SAME_DAY = {"tw": ("inst", "margin", "sbl")}
 def _factor_set(a, m, st):
     """Factors up to the last day with prices for (nearly) every stock and with the day's chip files."""
     from .prices import covered_day, real_sessions
+    st.lean = True
     cut = last_complete_day(a.market, m.TZ)
     ref = st.load("quote" if a.market == "tw" else "price")       # Taiwan's closes come from the exchanges
     if not ref.empty:
@@ -157,6 +159,7 @@ def cmd_build(a):
     if a.market == "tw":
         qrep["tdcc_progress"] = st.load_meta("tdcc_progress")
     log.info("data quality: %d of %d checks need attention", qrep["n_fail"], qrep["n"])
+    st._cache.clear()                                # the raw tables are not needed any more, the arrays below are large
     res = gates.compute(fs, bench_series(st), live.load_orders(st))
     lv = None
     if res:
@@ -164,8 +167,7 @@ def cmd_build(a):
             alone = {k: v for k, v in res["versions"].items() if not v.get("pair")}         # a pair follows the orders of its two versions
             live.record(st, fs.calendar[-1], alone, fs.codes)
             live.record_orders(st, fs.calendar[-1], alone)
-            lv = live.evaluate(st, res["ctx"])
-            st.push()                      # keep the day's list even if publishing fails later
+            lv = live.evaluate(st, res["ctx"])          # stored by `keep`, once the results are accepted: what never appears binds nobody
         except Exception:
             log.exception("live record failed")
     ow = None
@@ -177,6 +179,17 @@ def cmd_build(a):
     p = out_dir / "study.json"
     study = json.loads(p.read_text()) if p.exists() else None
     log.info("build done: %s", output.write(fs, res, freshness, qrep, lv, study, fx_series(st) if a.market == "tw" else None, ow))
+
+
+def cmd_keep(a):
+    """Lists and orders that `build` wrote next to the raw data become part of the store. Only called for accepted results."""
+    from . import live
+    st = Store(a.market)
+    note = st.dir / ".seen"
+    if note.exists():
+        st.dirty |= {Path(f) for ds in (live.DATASET, live.ORDERS) for f in st.files(ds) if Path(f).stat().st_mtime > note.stat().st_mtime}
+        st.seen = json.loads(note.read_text())
+    st.push()
 
 
 def cmd_study(a):
@@ -198,7 +211,7 @@ def cmd_study(a):
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("daily", "backfill", "prices", "build", "study"):
+    for name in ("daily", "backfill", "prices", "build", "keep", "study"):
         s = sub.add_parser(name)
         s.add_argument("market", choices=MARKETS)
         if name == "daily":

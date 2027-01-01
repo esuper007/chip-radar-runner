@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from . import strategy as S
+from .gates import filled
 from .common import log
 
 H = 20                   # sessions that are predicted
@@ -58,30 +59,36 @@ VARS = {
 # Both ways of choosing were tested on 2019-2026 (rank correlation with the next 20 sessions, own history only / own + peers):
 # tw 0.018 / 0.008 (no clear difference; the top fifth is better with peers), cn 0.053 / 0.092, us 0.000 / -0.024. Every market uses its winner.
 ALONE = ("us",)
-ZERO = ("sbl_dtc", "short_dtc", "sbl_ratio")        # no record means none
-
 # what "find the best rule for every stock" would have earned: each January the best of all single-variable rules by its past
 # record, followed for that year; in the index fund while out of the stock. Points a year beyond the fund, after costs, 2019-2026.
 TESTED = {"on": "2026-12-26", "from": 2019, "to": 2026,
           "tw": {"rules": 432, "past": 12.1, "next": -1.8, "plus": 33, "luck": 0.00}, "us": {"rules": 248, "past": 8.4, "next": 0.3, "plus": 41, "luck": 0.01}, "cn": {"rules": 200, "past": 13.9, "next": 2.0, "plus": 43, "luck": 0.03}}
 
 
-def technical(px: np.ndarray, value20: np.ndarray) -> dict[str, np.ndarray]:
+def technical(px: np.ndarray, value20: np.ndarray):
+    """(name, days x codes), one after the other: all of them at once would need gigabytes."""
     p = pd.DataFrame(px).ffill(limit=5)
+    for n in (5, 60, 120, 250):
+        yield f"t_ret{n}", p / p.shift(n) - 1
+    yield "t_ret250x20", p.shift(20) / p.shift(250) - 1
+    mean = lambda n: p.rolling(n, min_periods=int(n * .8)).mean()
+    m10, m22, m50 = mean(10), mean(22), mean(50)
+    bias = p / m50 - 1
+    yield "t_bias22", p / m22 - 1
+    yield "t_bias50", bias
+    yield "t_align", ((m10 > m22).astype("float32") + (m22 > m50)).where(m50.notna()) + 0.001 * bias.clip(-1, 1)
+    del m10, m22, m50, bias
+    for n in (120, 240):
+        yield f"t_bias{n}", p / mean(n) - 1
     r = p.pct_change(fill_method=None)
-    f = {f"t_ret{n}": p / p.shift(n) - 1 for n in (5, 60, 120, 250)}
-    f["t_ret250x20"] = p.shift(20) / p.shift(250) - 1
-    ma = {n: p.rolling(n, min_periods=int(n * .8)).mean() for n in (10, 22, 50, 120, 240)}
-    for n in (22, 50, 120, 240):
-        f[f"t_bias{n}"] = p / ma[n] - 1
-    f["t_align"] = ((ma[10] > ma[22]).astype("float32") + (ma[22] > ma[50])).where(ma[50].notna()) + 0.001 * f["t_bias50"].clip(-1, 1)
     up, dn = r.clip(lower=0).rolling(14).mean(), (-r.clip(upper=0)).rolling(14).mean()
-    f["t_rsi"] = up / (up + dn)
-    f["t_high"] = p / p.rolling(250, min_periods=120).max() - 1
-    f["t_low"] = p / p.rolling(250, min_periods=120).min() - 1
+    del r
+    yield "t_rsi", up / (up + dn)
+    del up, dn
+    yield "t_high", p / p.rolling(250, min_periods=120).max() - 1
+    yield "t_low", p / p.rolling(250, min_periods=120).min() - 1
     v = pd.DataFrame(value20)
-    f["t_vol"] = v / v.shift(20).rolling(100, min_periods=60).mean() - 1
-    return {k: x.values.astype("float32") for k, x in f.items()}
+    yield "t_vol", v / v.shift(20).rolling(100, min_periods=60).mean() - 1
 
 
 def weeks(cal: pd.DatetimeIndex) -> np.ndarray:
@@ -129,14 +136,13 @@ class Data:
         self.ok, self.buy, self.ind = ctx.ok[w], ctx.extra["buy"][w], np.asarray(ctx.ind)
         self.rule = rule[w]
         self.level = {}
-        for src in (factors, technical(np.asarray(ctx.px, "float64"), value20)):
-            for k in list(src):
+        for src in (factors.items(), technical(np.asarray(ctx.px, "float64"), value20)):
+            for k, v in src:
                 if k not in VARS:
                     continue
-                x = np.asarray(src[k], "float32")[w]
+                v = np.asarray(v)[self.w]                                     # weekly rows only
+                x = np.asarray(filled(getattr(ctx, "fs", None), k, np.asarray(v, "float32"), self.w), "float32")
                 x = np.where(np.isfinite(x), x, np.nan)
-                if k in ZERO:
-                    x = np.where(np.isfinite(ctx.px[w]), np.nan_to_num(x), np.nan)
                 if (np.isfinite(x) & self.ok).sum() < 0.05 * self.ok.sum():
                     continue
                 self.level["O", k], self.level["C", k] = own_level(x), S.pct_rank(x, self.ok)

@@ -19,7 +19,7 @@ jobs:
     concurrency:
       group: market-${{ matrix.market }}
       cancel-in-progress: false
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       # data (Release store + dist branch) lives in a PRIVATE repo; this public repo only has code
       DATA_REPO: ${{ vars.DATA_REPO || 'esuper007/chip-radar' }}
@@ -36,12 +36,19 @@ jobs:
         with: { repository: "${{ env.DATA_REPO }}", token: "${{ secrets.DATA_TOKEN }}", ref: dist, path: dist }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip }
-      - run: pip install -r requirements.txt
-      - run: rm -f dist/_logs/$MARKET-study.log dist/_logs/$MARKET-model.log
+      - run: pip install -r requirements.txt playwright
+      - uses: actions/setup-go@v5
+        with: { go-version-file: acceptance/recalc/go.mod, cache-dependency-path: acceptance/recalc/go.sum }
+      - run: sudo apt-get install -y -q fonts-noto-cjk >/dev/null      # the page check measures Chinese text
+      - run: rm -f dist/_logs/$MARKET-study.log dist/_logs/$MARKET-model.log dist/_accept/$MARKET.json
       - name: Weekly evidence
         run: python -m pipeline.run study $MARKET
       - name: Rebuild the page data with it
         run: python -m pipeline.run build $MARKET
+      - name: Acceptance (also of the evidence)
+        run: python acceptance/check.py data dist $MARKET --study
+      - name: Keep the lists that are about to be published
+        run: python -m pipeline.run keep $MARKET
       - name: Publish dist branch
         if: always()
         run: bash scripts/publish_dist.sh

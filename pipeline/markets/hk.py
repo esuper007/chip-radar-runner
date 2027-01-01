@@ -283,15 +283,16 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, trading_context, wide
+    from ..factors import FactorSet, chg, pct_chg, price_context, rsum, trading_context, wide, with_trade
 
     s = pd.Timestamp(since)
     price, sb, ss, sp = (store.load(x, s) for x in ("price", "southbound", "shortsell", "shortpos"))
     uni = store.load("universe")
     cal = pd.DatetimeIndex(sorted(pd.to_datetime(price["date"].unique())))
     codes = pd.Index(sorted(set(price["code"].unique())), name="code")
-    W = lambda df, col, lim=0: wide(df, col, cal, codes, lim)
-    px, vol, close = W(price, "adj_close"), W(price, "volume"), W(price, "close")
+    W = lambda df, col, lim=0, dtype="float32": wide(df, col, cal, codes, lim, dtype)
+    px, vol, close = wide(price, "adj_close", cal, codes, 0, "float64"), W(price, "volume"), W(price, "close")
+    px = with_trade(px, close, vol)
     f = {}
     if not sb.empty:
         f["south_pct"] = W(sb, "sb_pct", 5)
@@ -302,10 +303,10 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         f["short_sell_ratio_20"] = rsum(s1, 20, 0.2) / rsum(vol.where(s1.notna()), 20, 0.2).where(lambda x: x > 0) * 100
     if not sp.empty:
         f["short_pos_value_ratio"] = W(sp, "sp_value", 10) / (close * vol).rolling(20, min_periods=5).mean().where(lambda x: x > 0)
-        f["short_pos_chg_4w"] = pct_chg(W(sp, "sp_shares", 10), 20)
+        f["short_pos_chg_4w"] = pct_chg(W(sp, "sp_shares", 10, "float64"), 20)
     f.update(price_context(px, vol, None))
     liquid = (rsum(close * vol, 20) / 20 >= 10_000_000) & px.notna()
-    u = uni.sort_values("date").drop_duplicates("code", keep="last").set_index("code") if not uni.empty else pd.DataFrame()
+    u = uni.sort_values("date", kind="stable").drop_duplicates("code", keep="last").set_index("code") if not uni.empty else pd.DataFrame()
     meta = u.reindex(codes)[["name", "industry", "mkt"]] if not u.empty else pd.DataFrame(index=codes)
     ms = {}
     if not ss.empty:

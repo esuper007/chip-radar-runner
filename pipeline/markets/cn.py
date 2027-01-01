@@ -119,6 +119,13 @@ def gdhs_public(gd: pd.DataFrame) -> pd.Series:
     return late
 
 
+def newest_count(gd: pd.DataFrame) -> pd.DataFrame:
+    """Dated by the day they were public, newest count last. Annual and first-quarter counts share one deadline (4/30): the later
+    count is the one that is known then. A count that is published after a newer one tells nothing new."""
+    gd = gd.assign(count=pd.to_datetime(gd["date"]), date=gdhs_public(gd)).sort_values(["date", "count"], kind="stable")
+    return gd[gd["count"] >= gd.groupby("code")["count"].cummax()]
+
+
 def fetch_ggcg() -> pd.DataFrame:
     df = _ak().stock_ggcg_em(symbol="全部")
     log_fields_once("ggcg", df.columns)
@@ -429,7 +436,7 @@ def symbols(store: Store) -> dict[str, str]:
 
 # ================================================================ factors
 def build_factors(store: Store, since: str = "2014-01-01"):
-    from ..factors import FactorSet, pct_chg, price_context, rsum, since_start, trading_context, wide
+    from ..factors import FactorSet, listed, pct_chg, price_context, rsum, since_start, snap, trading_context, wide, with_trade
     from ..prices import traded_close
 
     s = pd.Timestamp(since)
@@ -440,11 +447,14 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     codes = pd.Index(sorted(set(price["code"].unique())), name="code")
     W = lambda df, col, lim=0, dtype="float32": wide(df, col, cal, codes, lim, dtype)
     px, vol, close = W(price, "adj_close", 0, "float64"), W(price, "volume"), W(price, "close")
+    px = with_trade(px, close, vol)
     amount = close * vol
-    f = {}
+    f, known = {}, None
     if not mg.empty:
-        M = lambda col: W(mg, col, 3).shift(1)      # exchanges publish margin the next morning: in the evening the day before is known
+        M = lambda col: W(mg, col, 3, "float64").shift(1)      # exchanges publish margin the next morning: in the evening the day before is known
         mb = M("margin_bal")
+        side = lambda c: pd.Index(c).str[0].map(lambda x: "SSE" if x == "6" else "SZSE")
+        known = listed(mg, side(mg["code"]), side(codes), cal, codes).shift(1, fill_value=False)
         f["margin_amt_ratio"] = mb / (rsum(amount, 20) / 20).where(lambda x: x > 0)    # 融资余额/日均成交额
         f["margin_chg_20"] = pct_chg(mb, 20)
         f["margin_chg_5"] = pct_chg(mb, 5)
@@ -455,17 +465,16 @@ def build_factors(store: Store, since: str = "2014-01-01"):
     if not lhb.empty:
         f["lhb_inst_60"] = rsum(since_start(W(lhb, "lhb_inst_net").fillna(0), lhb), 60, 0) / (rsum(amount, 60) / 60).where(lambda x: x > 0)
     if not gd.empty:                                      # counts from the day it was published, not the count date
-        gd = gd.assign(date=gdhs_public(gd)).sort_values("date")
-        f["holders_chg_q"] = W(gd, "holders_chg_pct", 130)
+        f["holders_chg_q"] = W(newest_count(gd.dropna(subset=["holders_chg_pct"])), "holders_chg_pct", 130)
     if not gg.empty:
-        f["insider_net_chg"] = rsum(since_start(W(gg, "holder_net_pct").fillna(0), gg), 126, 0)
+        f["insider_net_chg"] = snap(rsum(since_start(W(gg, "holder_net_pct", 0, "float64").fillna(0), gg), 126, 0, "float64")).astype("float32")
     f.update(price_context(px, vol, None))
     liquid = (rsum(amount, 20) / 20 >= 30_000_000) & px.notna()
-    u = uni.sort_values("date").drop_duplicates("code", keep="last").set_index("code") if not uni.empty else pd.DataFrame()
+    u = uni.sort_values("date", kind="stable").drop_duplicates("code", keep="last").set_index("code") if not uni.empty else pd.DataFrame()
     meta = u.reindex(codes)[["name", "industry", "mkt"]] if not u.empty else pd.DataFrame(index=codes)
     ind = store.load("industry")
     if not ind.empty:
-        meta["industry"] = ind.sort_values("date").drop_duplicates("code", keep="last").set_index("code")["industry"].reindex(codes)
+        meta["industry"] = ind.sort_values("date", kind="stable").drop_duplicates("code", keep="last").set_index("code")["industry"].reindex(codes)
     dl = store.load("delisted")
     if not dl.empty and "name" in meta:                 # delisted stocks are not in today's list: name them
         nm = dl.drop_duplicates("code", keep="last").set_index("code")["name"]
@@ -478,6 +487,8 @@ def build_factors(store: Store, since: str = "2014-01-01"):
         ms["融資餘額(億人民幣)"] = mg.groupby("date")["margin_bal"].sum() / 1e8
     fs_ = FactorSet(MARKET, cal, codes, f, px, meta, liquid, ms)
     fs_.raw = trading_context(px, vol, close)
+    if known is not None:
+        fs_.raw["listed_margin"] = known
     fs_.raw["traded"] = traded_close(close.iloc[-300:], store.load("splits"))        # closes as traded, to see what a holder was paid
     return fs_
 

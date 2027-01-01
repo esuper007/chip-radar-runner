@@ -74,6 +74,17 @@ def asof(d: Path, m: str) -> str:
     return summary(d, m).get("asof", "")
 
 
+def held(d: Path) -> dict:
+    """{market or "mix": {"why": [...], "at": ...}} of everything whose newest results did not pass the acceptance. The page keeps the version before."""
+    out = {}
+    for m in [*MARKETS, "mix"]:
+        p = d / "_accept" / f"{m}.json"
+        x = json.loads(p.read_text()) if p.exists() else {"ok": True}
+        if not x["ok"]:
+            out[m] = {"why": x["failed"], "at": x["at"], "asof": x.get("asof")}
+    return out
+
+
 def shut(s: dict) -> list[str]:
     return (s.get("closed") or {}).get("days") or []
 
@@ -118,7 +129,10 @@ def swap(prev: str, minutes: float = 8) -> None:
     if not want:
         print("還沒到換股的日子")
         sys.exit(3)
-    missing = lambda d: [m for m, day in want.items() if asof(d, m) < day]
+    def missing(d: Path) -> list:
+        """Not there yet. A day that was worked out but did not pass is not waited for: another run gives the same result."""
+        no = held(d)
+        return [m for m, day in want.items() if asof(d, m) < day and not (no.get(m, {}).get("asof") or "") >= day]
     left = missing(fetch_dist())
     if left:
         log, late = runs(), []
@@ -139,7 +153,8 @@ def swap(prev: str, minutes: float = 8) -> None:
     if left:
         print("換股日的資料還沒到齊", {m: want[m] for m in left})
         sys.exit(4)
-    print("換股日的資料到齊了", want)
+    d = fetch_dist()
+    print("換股日的資料到齊了", want, "沒有通過驗收，保留舊版", {m: x["why"] for m, x in held(d).items()} or "無")
 
 
 def refresh(force: bool) -> None:
@@ -175,7 +190,8 @@ def wait(minutes: float) -> None:
         time.sleep(20)
     d = fetch_dist()
     since = (utcnow() - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    print("更新後資料日", {m: asof(d, m) for m in MARKETS}, "近兩小時失敗的工作", [x["m"] for x in r if x["at"] >= since and not x["ok"]] or "無")
+    print("更新後資料日", {m: asof(d, m) for m in MARKETS}, "近兩小時失敗的工作", [x["m"] for x in r if x["at"] >= since and not x["ok"]] or "無",
+          "沒有通過驗收，保留舊版", {m: x["why"] for m, x in held(d).items()} or "無")
 
 
 def collect(out: Path, prev: str) -> None:
@@ -196,7 +212,7 @@ def collect(out: Path, prev: str) -> None:
     changed = [k for k, v in files.items() if old.get(k) != v]
     gone = [k for k in old if k not in files]
     (data / "_sync.json").write_text(json.dumps({"synced_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "asof": asofs,
-                                                 "due": {m: due(summary(d, m)) for m in RULE}, "files": files}))
+                                                 "due": {m: due(summary(d, m)) for m in RULE}, "held": held(d), "files": files}, ensure_ascii=False))
     up = changed + ["data/_sync.json"]
     print(json.dumps({"asof": asofs, "files": [{"as": k, "path": str((out / k).resolve())} for k in up], "remove": gone}, ensure_ascii=False))
 
@@ -226,6 +242,8 @@ def orders(out: Path, prev: str, prefs: str) -> None:
     freq = pref["freq"] if pref.get("freq") in ("M", "Q") else "M"
     size = pref["n"] if new and pref.get("n") in ("20", "10") else "10"                        # as on the page
     msg, n, nxt, late, today, swapped = [], [0, 0, 0], [], [], False, False
+    p = out / "data" / "_sync.json"
+    no = json.loads(p.read_text()).get("held") or {} if p.exists() else {}
     for m in RULE:
         if m == "cn" and pref.get("split") == "c":                                             # this split buys no Chinese stocks
             continue
@@ -235,7 +253,8 @@ def orders(out: Path, prev: str, prefs: str) -> None:
         nm = (lambda h: h["c"]) if m == "us" else (lambda h: h["n"])
         nxt.append((d["trade"], MARKETS[m]))
         if x and x["at"] <= now and x["day"] > s["asof"]:
-            late.append(MARKETS[m])
+            if m not in no:
+                late.append(MARKETS[m])
             continue
         old = bool(x) and x["day"] < s["asof"] and d["day"] != x["day"]                        # updated later than planned: the model has already traded
         swapped |= bool(b.get("today")) or old
@@ -259,6 +278,12 @@ def orders(out: Path, prev: str, prefs: str) -> None:
         msg.append("要賣幾股、買幾股，看頁面")
     if late:
         msg.append(f"{'、'.join(late)}的官方資料還沒到齊，名單還沒算出來，先不要動")
+    if no:
+        quiet = not msg
+        msg += [f"{MARKETS.get(m, '三市場組合')}的新資料沒有通過驗收，頁面保留 {(summary(out / 'data', m).get('asof') or '') if m != 'mix' else ''}".rstrip()
+                + f" 舊版，先不要照{MARKETS.get(m, '三市場組合')}下單。沒過的是：{'；'.join(x['why'][:3])}" for m, x in no.items()]
+        if quiet:
+            msg.insert(0, f"籌碼雷達：{'、'.join(MARKETS.get(m, '三市場組合') for m in no)}沒有通過驗收，保留舊版")
     if not msg:
         t = min(nxt)[0]
         who = "、".join(w for d, w in nxt if d == t)

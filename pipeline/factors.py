@@ -40,6 +40,40 @@ def wide(df: pd.DataFrame, col: str, cal: pd.DatetimeIndex, codes: pd.Index,
     return w.astype(dtype)
 
 
+LISTED_ROWS = 50        # a file with fewer rows than this did not arrive whole
+
+
+def listed(df: pd.DataFrame, group, code_group, cal: pd.DatetimeIndex, codes: pd.Index, keep: int = 3) -> pd.DataFrame:
+    """Days x codes: the exchange's file that would name this stock is there (at most `keep` sessions old). Only then does
+    "the stock is not in it" mean that there is none; while the file is missing nobody knows.
+    group: exchange of every row, code_group: exchange of every code."""
+    n = pd.Series(1, index=pd.MultiIndex.from_arrays([np.asarray(group), pd.to_datetime(df["date"])])).groupby(level=[0, 1]).sum()
+    n = n[n >= LISTED_ROWS]
+    code_group, out = np.asarray(code_group), np.zeros((len(cal), len(codes)), bool)
+    for g in np.unique(code_group):
+        day = np.zeros(len(cal), bool)
+        at = cal.searchsorted(n.loc[g].index) if g in n.index.get_level_values(0) else []
+        for k in range(keep + 1):
+            p = np.asarray(at, dtype=int) + k
+            day[p[p < len(cal)]] = True
+        out[:, code_group == g] = day[:, None]
+    return pd.DataFrame(out, index=cal, columns=codes)
+
+
+class Facts(dict):
+    """Facts by name, kept in single precision to save memory, except those whose equal values have to stay equal (`exact`)."""
+    def __init__(self, exact=()):
+        super().__init__()
+        self.exact = set(exact)
+
+    def __setitem__(self, k, v):
+        super().__setitem__(k, v if k in self.exact else v.astype("float32", copy=False))
+
+    def update(self, d):
+        for k, v in d.items():
+            self[k] = v
+
+
 def exit_price(px: pd.DataFrame) -> pd.DataFrame:
     """Price used for the END of a forward-return window.
 
@@ -73,8 +107,8 @@ def cap_day(w: pd.DataFrame, day: pd.DataFrame) -> pd.DataFrame:
     return w.clip(-day, day).where(day.notna(), w)
 
 
-def rsum(w: pd.DataFrame, n: int, minp: float = 0.6) -> pd.DataFrame:
-    return w.rolling(n, min_periods=max(1, int(n * minp))).sum().astype("float32")
+def rsum(w: pd.DataFrame, n: int, minp: float = 0.6, dtype: str = "float32") -> pd.DataFrame:
+    return w.rolling(n, min_periods=max(1, int(n * minp))).sum().astype(dtype)
 
 
 def streak(w: pd.DataFrame) -> pd.DataFrame:
@@ -91,12 +125,13 @@ def streak(w: pd.DataFrame) -> pd.DataFrame:
 
 
 def chg(w: pd.DataFrame, n: int) -> pd.DataFrame:
-    return w - w.shift(n)
+    """Rounded: 49.12 - 49.02 and 12.10 - 12.00 are the same change, whatever the last binary digits say."""
+    return snap(w.astype("float64") - w.shift(n)).astype("float32")
 
 
 def pct_chg(w: pd.DataFrame, n: int) -> pd.DataFrame:
     prev = w.shift(n)
-    return ((w / prev.where(prev.abs() > 0) - 1) * 100).astype("float32")
+    return snap((w / prev.where(prev.abs() > 0) - 1) * 100).astype("float32")
 
 
 # Adjusted prices are scaled to the newest close, so the last digits of the whole history change every day. Whatever is ranked or
@@ -115,6 +150,12 @@ def daily_return(px: pd.DataFrame) -> pd.DataFrame:
     return snap(px / px.shift(1) - 1, SAME_RET)
 
 
+def with_trade(px: pd.DataFrame, close: pd.DataFrame, vol: pd.DataFrame) -> pd.DataFrame:
+    """Prices of days on which the stock really traded. The price source repeats the old price, with no volume, while a stock is
+    suspended; taken for a price, the backtest would buy and sell on such days. A price of zero or less is an error of the source."""
+    return px.where((vol != 0) & (px > 0) & (close > 0))
+
+
 def above(px: np.ndarray, level: np.ndarray) -> np.ndarray:
     """Price against a level, in %."""
     with np.errstate(all="ignore"):
@@ -123,7 +164,7 @@ def above(px: np.ndarray, level: np.ndarray) -> np.ndarray:
 
 def price_context(px: pd.DataFrame, vol: pd.DataFrame | None, shares: pd.DataFrame | None) -> dict:
     r = daily_return(px)
-    f = {"ret_20": snap((px / px.shift(20) - 1) * 100), "vol_60": snap(r.rolling(60, min_periods=40).std() * np.sqrt(252) * 100)}
+    f = {"ret_20": snap((px / px.ffill(limit=5).shift(20) - 1) * 100), "vol_60": snap(r.rolling(60, min_periods=40).std() * np.sqrt(252) * 100)}
     if vol is not None and shares is not None:
         f["turnover_20"] = rsum(vol, 20) / 20 / shares.where(shares > 0) * 100
     return {k: v.astype("float32") for k, v in f.items()}

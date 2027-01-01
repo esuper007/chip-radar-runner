@@ -99,8 +99,7 @@ def facts_table(ctx: S.Ctx, V: dict, split: int, h: int = 60) -> list[dict]:
             if name not in ctx.fs.factors:
                 continue
             a = ctx.fs.factors[name].values
-        if name in ("sbl_ratio", "sbl_dtc", "sbl_sell_20", "sbl_chg_20", "short_dtc", "insider_buyers_90", "insider_net_buy_90", "insider_net_chg"):
-            a = np.nan_to_num(a)
+        a = G.filled(ctx.fs, name, a)
         r = S.pct_rank(a, ctx.ok)[days]
         with np.errstate(all="ignore"):
             hi = np.nanmean(np.where((r > 0.8) & np.isfinite(x), x, np.nan), axis=1)
@@ -144,7 +143,7 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int, vk: str | None 
     fund = BENCH[ctx.market][2]
     if ctx.extra.get("core"):
         nm = ctx.fs.meta["name"].get(ctx.codes[ctx.extra["core"][0]], "")
-        go(f"不另外放{nm}，{G.N} 檔平均分", f"{fund}有一半以上是{nm}，這樣做等於重押它會輸給大盤", core=False)
+        go(f"不另外放{nm}，{G.N} 檔平均分", f"{fund}約 {ctx.extra['core'][1][-1] * 100:.0f}% 是{nm}，這樣做等於重押它會輸給大盤", core=False)
     go("漲很多的股票不減碼", "少數大漲的股票占比會愈來愈大，一反轉就拖累全部。台股最慘的一次落後就是這樣來的", grow=None)
     go("不限制同一個題材", "官方產業分類常把同一個題材拆成好幾個產業，只限制產業擋不住", kin=None)
     if base["bad"] is not None:
@@ -202,7 +201,7 @@ def tried(ctx: S.Ctx, Gp: dict, V: dict, keys, slip, split: int, vk: str | None 
         if name not in ctx.fs.factors:
             continue
         a = ctx.fs.factors[name].values
-        G2 = {**Gp, "_x": S.pct_rank(sign * (np.nan_to_num(a) if name.startswith(("insider", "lhb")) else a), ctx.ok)}
+        G2 = {**Gp, "_x": S.pct_rank(sign * a, ctx.ok)}
         k2 = list(keys) + ["_x"]
         go(label, why, tot_=G.total(ctx, G2, k2, V), buy_=G.all_pass(ctx, G2, k2))
     return rows
@@ -329,7 +328,7 @@ def published_tw(ctx: S.Ctx, split: int, slip) -> list[dict]:
         p = {"full": G.across(ctx, navs, s0, T), "oos": G.across(ctx, navs, max(s0, split), T)} if each else {"full": G._short(S.perf(ctx, nav, s0, len(ctx.cal) - 1)), "oos": G._short(S.perf(ctx, nav, max(s0, split), len(ctx.cal) - 1))}
         out.append({"name": name, "src": src, "claim": claim, "note": note, **p,
                     "cost": round(float(np.mean([x.cost for x in sims])), 4) if sims else cost, "curve": _curve(ctx, nav, s0)})
-    sbl = np.nan_to_num(F["sbl_ratio"].values)
+    sbl = G.filled(ctx.fs, "sbl_ratio", F["sbl_ratio"].values)
     for tag, uni in (("全部上市櫃", listed), ("日均成交 3,000 萬以上", ctx.extra["buy"])):
         top = _top(dist, uni & (sbl <= 0.0005), 50)
         sims = [S.simulate(ctx, S.schedule(ctx.cal, "M", a), top, top, dist, 50, start=G.START, slip=slip) for a in (1, 11, 21)]
@@ -410,6 +409,24 @@ def funds_us(ctx: S.Ctx, extra: dict[str, pd.Series], split: int) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- looking only once a month
+def look(ctx: S.Ctx, Gp: dict, V: dict, slip) -> dict:
+    """Points a year that are lost by looking at the list only on adjustment days, buying and selling nothing in between
+    ({version: {"10": x, "20": y}}, monthly adjustment). The page says it next to the results, which assume a daily look."""
+    T, out = len(ctx.cal) - 1, {}
+    for n in G.SIZES:
+        done = {}
+        for vk, (_, keys) in G.VERSIONS[ctx.market].items():
+            tot, buy, way = G.total(ctx, Gp, keys, V), G.all_pass(ctx, Gp, keys), G.how(ctx, V, keys, vk)
+            done[vk] = [G.run(ctx, tot, buy, "M", n, slip, **{**way, **x})[0] for x in ({}, {"exit_": None})]
+        for vk, (_, two) in G.PAIRS.get(ctx.market, {}).items():
+            done[vk] = [[S.Sim(G.halves(ctx, a, b)[0], max(a.start, b.start), a.invested, 0, 0, [], {}, 0.0) for a, b in zip(done[two[0]][i], done[two[1]][i])] for i in (0, 1)]
+        for vk, (daily, rare) in done.items():
+            a, b = (np.mean([S.perf(ctx, x.nav, max(y.start for y in s), T)["ann"] for x in s]) for s in (daily, rare))
+            out.setdefault(vk, {})[str(n)] = round(float(a - b) * 100, 2)
+    return out
+
+
 # ---------------------------------------------------------------- all of it
 def compute(fs, bench, extra: dict | None = None) -> tuple[dict, tuple]:
     """(study.json, input of walk_nav.json)"""
@@ -435,6 +452,7 @@ def compute(fs, bench, extra: dict | None = None) -> tuple[dict, tuple]:
         v["tried"] = tried(ctx, Gp, V, keys, slip, split, vk)
         res["v"][vk] = v
         log.info("study %s/%s: %d variants", fs.market, vk, len(v["tried"]))
+    res["look"] = look(ctx, Gp, V, slip)
     res["walk"], value = walk(ctx, Gp, V, slip, split)
     log.info("study %s: gate combinations %s", fs.market, {k: v["sets"] for k, v in res["walk"]["v"].items()})
     if fs.market == "tw":

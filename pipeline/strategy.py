@@ -30,6 +30,7 @@ COSTS = {
     "hk": (0.001 + 0.001 + 0.0002 + SLIP, 0.001 + 0.001 + 0.0002 + SLIP),
     "jp": (0.0005 + SLIP, 0.0005 + SLIP),
 }
+SAME_RANK = 9          # decimals of an average of percentiles: two stocks with the same percentiles have to tie, not to differ in the last digit
 LIMIT_UP = {"tw": 0.095, "cn": 0.095}          # a close this far up is usually locked limit-up: the order would not fill
 # smallest average daily traded value (local currency) for a stock to be on the list
 MIN_VALUE = {"tw": 30e6, "us": 10e6, "cn": 100e6, "hk": 20e6, "jp": 200e6}
@@ -57,14 +58,14 @@ def per_year(cal: pd.DatetimeIndex) -> float:
 def pct_rank(a: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """Cross-sectional percentile rank (0-1] of every row among `mask`; NaN stays NaN."""
     df = pd.DataFrame(np.where(mask, a, np.nan))
-    return df.rank(axis=1, pct=True).values.astype("float32")
+    return df.rank(axis=1, pct=True).values
 
 
 def nanmean_stack(parts: list) -> np.ndarray:
     s = np.stack(parts)
     with np.errstate(all="ignore"):
         n = np.isfinite(s).sum(axis=0)
-        return np.where(n > 0, np.nansum(s, axis=0) / np.maximum(n, 1), np.nan).astype("float32")
+        return snap(np.where(n > 0, np.nansum(s, axis=0) / np.maximum(n, 1), np.nan), SAME_RANK)
 
 
 @dataclass
@@ -92,7 +93,7 @@ def make_ctx(fs: FactorSet, bench: pd.Series | None = None, min_value: float | N
     ret = np.vstack([np.zeros((1, px.shape[1])), np.where(np.isfinite(ret), ret, 0.0)])
     ret = snap(np.clip(ret, -0.95, 5.0), SAME_RET)
     traded = np.isfinite(px)
-    age = np.cumsum(traded, axis=0)
+    age = fs.raw["age"].values if "age" in (fs.raw or {}) else np.cumsum(traded, axis=0)
     liq = fs.liquid.fillna(False).values.astype(bool) if fs.liquid is not None else traded
     ok = liq & traded & (age >= MIN_AGE)
     val = (fs.raw or {}).get("value20") if hasattr(fs, "raw") else None
