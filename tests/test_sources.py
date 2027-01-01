@@ -3,7 +3,7 @@ import datetime as dt
 
 import pandas as pd
 
-from pipeline.markets.hk import parse_shortsell_day
+from pipeline.markets.hk import parse_quotes, parse_shortsell_day, with_official
 from pipeline.markets.jp import _date_in
 from pipeline.markets.us import nice_name
 
@@ -21,6 +21,20 @@ def test_hong_kong_quotation_file():
          "SHORT SELLING TURNOVER\n\n      1 CKH HOLDINGS            393,500          24,569,000\n")
     x = parse_shortsell_day(t, dt.date(2026, 12, 22))
     assert list(x["code"]) == ["00001"] and x["ss_shares"].iloc[0] == 1067000
+
+
+def test_hong_kong_official_closes():
+    t = (" QUOTATIONS\n\n CODE  NAME OF STOCK    CUR PRV.CLO./    ASK/    HIGH/      SHARES TRADED/\n                            CLOSING      BID     LOW        TURNOVER ($)\n\n"
+         "     1 CKH HOLDINGS     HKD   64.85    64.60    64.65            3,919,817\n                              64.60    64.55    64.00          252,745,814\n"
+         "*    5 HSBC HOLDINGS    HKD  123.20   122.30   122.50            7,404,014\n                             122.30   122.20   121.00          900,724,691\n"
+         "    21 GREAT CHI HLDGS  HKD    0.048    0.048     -                      -\n                               0.048    0.045     -                      -\n"
+         "    22 STOPPED LTD      HKD TRADING SUSPENDED\n 57662 JP#HSI  RC29108  HKD    0.06     0.05     0.06                  1\n  0.05 0.05 0.05 1\n")
+    x = parse_quotes(t, dt.date(2026, 12, 31))
+    assert list(x["code"]) == ["00001", "00005", "00021"] and list(x["close"]) == [64.6, 122.3, .048] and list(x["volume"]) == [3919817, 7404014, 0]
+    import pandas as pd
+    p = pd.DataFrame({"date": pd.Timestamp("2026-12-31"), "code": ["00001", "00005", "00700"], "close": [64.45, 61.15, 350.0], "adj_close": [32.225, 61.15, 350.0], "volume": 0.0})
+    y = with_official(p, x)
+    assert list(y["close"]) == [64.6, 61.15, 350.0] and abs(y["adj_close"][0] - 32.3) < 1e-9 and list(y["volume"]) == [3919817, 0, 0]      # the second one is in other shares
 
 
 def test_company_names():

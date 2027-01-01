@@ -66,6 +66,11 @@ def sample(store: Path, market: str, n: int = 30) -> tuple[pd.Series, str]:
     f = sorted((store / market).glob("price_2*.parquet"))[-1]
     p = pd.read_parquet(f)
     day = p["date"].max()
+    o = sorted((store / market).glob("official_*.parquet"))
+    if o:                                                     # the program takes the exchange's closes where it has them
+        x = pd.read_parquet(o[-1]).drop_duplicates(["date", "code"], keep="last").set_index(["date", "code"])
+        k = pd.MultiIndex.from_frame(p[["date", "code"]])
+        p = p.assign(close=x["close"].reindex(k).fillna(pd.Series(p["close"].values, index=k)).values, volume=x["volume"].reindex(k).fillna(pd.Series(p["volume"].values, index=k)).values)
     # the biggest by value of the last month: on a half day the source has no volume for the day itself
     w = p[p["date"] > day - pd.Timedelta(days=30)]
     big = (w["close"] * w["volume"]).groupby(w["code"]).sum()

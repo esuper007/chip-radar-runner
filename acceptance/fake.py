@@ -308,6 +308,8 @@ def hongkong(root: Path, seed: int = 4, n: int = 90) -> None:
     fr = [d for d in cal if d.weekday() == 4]
     y = pd.DataFrame(np.round(rng.lognormal(14, .6, (len(fr), 60))), index=fr, columns=codes[:60])
     put("shortpos", long(y, sp_shares=y, sp_value=y * 12))
+    q = T - 1                                                                                       # the last half day is in the exchange's file, the one before is not
+    put("official", pd.DataFrame({"date": cal[q], "code": codes, "close": np.round(P.iloc[q].values * np.where(np.arange(n) == 9, .5, rng.choice([1, 1.01, .985], n)), 3), "volume": np.where(np.arange(n) % 17 == 3, 0, 1e6)}).dropna().drop(index=[11]))
     put("universe", pd.DataFrame({"code": codes, "name": ["港" + c for c in codes], "name_en": codes, "mkt": "Main", "industry": "", "date": cal[-1]}))
 
 

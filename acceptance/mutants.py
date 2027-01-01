@@ -41,6 +41,7 @@ MUTANTS = [
     # days that are wrong as a whole
     ("a typhoon is a session", P + "prices.py", "        df = df[~d.isin(closed)]", "        pass", "tw", "recalc"),
     ("a day without volumes is a day without trading", P + "prices.py", "where(~(d.isin(unknown) & none))", "where(~(d.isin(unknown) & none), 0)", "hk", "recalc"),
+    ("the exchange's closes of a half day are not used", M + "hk.py", "close=np.where(ok, c, price[\"close\"])", "close=price[\"close\"]", "hk", "recalc"),
     # backtest
     ("no tax on sales", P + "strategy.py", '"tw": (0.001425 + SLIP, 0.001425 + 0.003 + SLIP)', '"tw": (0.001425 + SLIP, 0.001425 + SLIP)', "tw", "recalc"),
     ("delisted companies are left out", P + "gates.py", 'ctx = S.make_ctx(fs, bench, S.MIN_VALUE[mk] * SOFT)', 'ctx = S.make_ctx(fs, bench, S.MIN_VALUE[mk] * SOFT); ctx.ok &= np.isfinite(ctx.px[-30:]).any(axis=0)', "tw", "recalc"),
